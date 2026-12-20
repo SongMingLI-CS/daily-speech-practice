@@ -40,7 +40,12 @@ namespace ProjectMeter {
             }
         }
     }
+    public sealed class FileProof {
+        public string file { get; set; }
+        public string sha256 { get; set; }
+    }
     public sealed class Check {
+        public List<FileProof> files { get; set; }
         public string id { get; set; }
         public string title { get; set; }
         public string status { get; set; }
@@ -102,7 +107,7 @@ namespace ProjectMeter {
         }
         string Inspect(string path,bool text) {
             var file=new FileInfo(path);
-            if (!file.Exists) return null;
+            if (!file.Exists) { cache.Remove(path); return null; }
             Cache entry;
             if(cache.TryGetValue(path,out entry) && entry.stamp==file.LastWriteTimeUtc.Ticks && entry.length==file.Length) return entry.value;
             if (file.Length>64*1024*1024L) throw new IOException();
@@ -117,17 +122,34 @@ namespace ProjectMeter {
         static bool HasLine(string[] lines,string text) {
             return !String.IsNullOrWhiteSpace(text) && lines.Contains(text,StringComparer.Ordinal);
         }
+        void EvaluateFiles(Check check) {
+            var proofs=check.files ?? new List<FileProof>{new FileProof{file=check.file,sha256=check.sha256}};
+            if(proofs.Count<1 || proofs.Count>16 || (check.files!=null && check.sha256!=null)) throw new FormatException();
+            var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var proof in proofs) {
+                if(proof==null || String.IsNullOrWhiteSpace(proof.file) ||
+                   !allowed.Contains(Path.GetExtension(proof.file).ToLowerInvariant()) ||
+                   !Regex.IsMatch(proof.sha256??"",@"\A[0-9a-fA-F]{64}\z") ||
+                   !paths.Add(SafePath(outputs,proof.file))) throw new FormatException();
+            }
+            foreach(var proof in proofs) {
+                string value=Inspect(SafePath(outputs,proof.file),false);
+                if(!String.Equals(value,proof.sha256,StringComparison.OrdinalIgnoreCase)) {
+                    check.Result=value==null?"missing":"failed";
+                    check.Reason=(value==null?"缺少交付文件 · ":"文件已变化，需复核 · ")+proof.file;
+                    return;
+                }
+            }
+            check.Result="done";
+            check.Reason=proofs.Count==1?"文件校验通过 · "+Path.GetFileName(proofs[0].file):proofs.Count+" 个文件全部校验通过";
+        }
         void Evaluate(Check check) {
-            int inputs=(check.file!=null?1:0)+(check.log!=null?1:0)+(check.status!=null?1:0);
+            int inputs=(check.files!=null?1:0)+(check.file!=null?1:0)+(check.log!=null?1:0)+(check.status!=null?1:0);
             if (inputs!=1) throw new FormatException();
             if (check.evidence!=null) Validate(check.evidence,160);
             check.Reason=check.evidence;
-            if(check.file!=null) {
-                if (!allowed.Contains(Path.GetExtension(check.file).ToLowerInvariant()) ||
-                    !Regex.IsMatch(check.sha256??"",@"\A[0-9a-fA-F]{64}\z")) throw new FormatException();
-                string value=Inspect(SafePath(outputs,check.file),false);
-                check.Result=value==null?"missing":(String.Equals(value,check.sha256,StringComparison.OrdinalIgnoreCase)?"done":"failed");
-                check.Reason=value==null?"缺少交付文件":(check.Result=="done"?"文件校验通过 · ":"文件已变化，需复核 · ")+Path.GetFileName(check.file);
+            if(check.file!=null || check.files!=null) {
+                EvaluateFiles(check);
             } else if(check.log!=null) {
                 if(!Regex.IsMatch(check.log,@"\Arun-[a-z0-9-]{1,50}\.log\z")) throw new FormatException();
                 Validate(check.finish,160);

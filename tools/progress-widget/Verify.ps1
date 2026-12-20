@@ -19,6 +19,14 @@ $next=@(@{id='later-demo';name='后续示例';scope='后续验证';note='仅测�
  @{id='test';title='校验日志';log='run-proof.log';begin='start';finish='end';fail='failed'},
  @{id='device';title='设备检查';status='pending'}
 )})
+$proofs=@(1..4 | ForEach-Object {
+ $part="Widget/part$_.md"
+ $path=Join-Path "$base/outputs" $part
+ [IO.File]::WriteAllText($path,"part-$_")
+ @{file=$part;sha256=(Get-FileHash -LiteralPath $path).Hash}
+})
+$bundle=@{id='bundle';title='四件交付物';files=$proofs}
+$next+=@{id='bundle-demo';name='联合验证';scope='交付检查';note='仅测试';folder='Widget';checks=@($bundle)}
 $manifest | Add-Member -NotePropertyName upcoming -NotePropertyValue $next
 function Save-MeterFixture { [IO.File]::WriteAllText($cfg,(ConvertTo-Json -InputObject $manifest -Depth 12),[Text.UTF8Encoding]::new($false)) }
 function Assert-Manifest([int]$code){
@@ -37,6 +45,30 @@ $next[0].checks[1].id='report'
 Save-MeterFixture
 Assert-Manifest 1
 $next[0].checks[1].id='test'
+$bundle.files=@()
+Save-MeterFixture
+Assert-Manifest 1
+$bundle.files=@(1..16 | ForEach-Object { @{file="Widget/group$_.md";sha256=$hash} })
+Save-MeterFixture
+Assert-Manifest 0
+$bundle.files+=@{file='Widget/extra.md';sha256=$hash}
+Save-MeterFixture
+Assert-Manifest 1
+$bundle.files=$proofs
+foreach($invalid in @('WIDGET\PART1.MD','../escape.md','Widget/.env')){
+ $proofs[3].file=$invalid
+ Save-MeterFixture
+ Assert-Manifest 1
+}
+$proofs[3].file='Widget/part4.md'
+$bundle.status='done'
+Save-MeterFixture
+Assert-Manifest 1
+$blocked=$false
+try {& "$PSScriptRoot/Update-Step.ps1" -Directory $trial -Project bundle-demo -Step bundle -Status done -Evidence 'placeholder'}catch{$blocked=$true}
+if(!$blocked){throw 'File groups must not be marked manually'}
+$bundle.Remove('status')
+'PASS group size, case and slash aliases, path boundary, mixed source and override prevention'
 Save-MeterFixture
 Assert-Manifest 0
 $blocked=$false
@@ -45,33 +77,50 @@ if(!$blocked){throw 'Log-based items must not be marked manually'}
 'PASS validated file boundaries, duplicate IDs and manual override prevention'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-function Get-MeterItem([string]$id) {
+function Get-MeterItem([string]$id,[int]$timeoutMs=15000) {
  $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
- $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond)
+ $elapsed=[Diagnostics.Stopwatch]::StartNew()
+ do {
+   $proc.Refresh()
+   if($proc.HasExited){throw "Widget exited unexpectedly $($proc.ExitCode)"}
+   # A temporarily missing HWND is not proof that the requested control is absent.
+   $handle=$proc.MainWindowHandle
+   if($handle -ne [IntPtr]::Zero){
+     try {
+       $window=[Windows.Automation.AutomationElement]::FromHandle($handle)
+       if($null -ne $window){
+         if($window.Current.ProcessId -ne $proc.Id){throw 'Not our UI'}
+         $element=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond)
+         if($null -ne $element -and $element.Current.ProcessId -ne $proc.Id){throw 'Unexpected control owner'}
+         return $element
+       }
+     } catch [Windows.Automation.ElementNotAvailableException] {
+       # Reacquire the window after a WPF layout transition.
+     }
+   }
+   Start-Sleep -Milliseconds 125
+ } while($elapsed.ElapsedMilliseconds -lt $timeoutMs)
+ throw "Widget PID $($proc.Id) has no available window for $id"
 }
 function Wait-MeterState([string]$target,[string]$item='project-demo'){
  $watch=[Diagnostics.Stopwatch]::StartNew()
  while($watch.Elapsed.TotalSeconds -lt 14){
-   $control=Get-MeterItem $item
+   $control=Get-MeterItem $item ([Math]::Max(1,14000-[int]$watch.ElapsedMilliseconds))
    if($target -eq 'none' -and $null -eq $control){return $watch.ElapsedMilliseconds}
    if($control){
      try{if($control.Current.Name.Contains($target)){return $watch.ElapsedMilliseconds}}catch [Windows.Automation.ElementNotAvailableException]{}
    }
    Start-Sleep -Milliseconds 140
  }
- throw "No widget state $target"
+ throw "Widget PID $($proc.Id), control $item did not reach $target"
 }
 function Invoke-MeterButton([Windows.Automation.AutomationElement]$control){
+ if($null -eq $control -or $proc.HasExited -or $control.Current.ProcessId -ne $proc.Id){throw 'Unexpected widget button'}
  $invoke=$control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
  $invoke.Invoke()
 }
 $proc=Start-Process -FilePath $bin -WindowStyle Hidden -PassThru
 try{
- $watch=[Diagnostics.Stopwatch]::StartNew()
- while(!$proc.HasExited -and $proc.MainWindowHandle -eq 0 -and $watch.Elapsed.TotalSeconds -lt 15){Start-Sleep -Milliseconds 150;$proc.Refresh()}
- if($proc.HasExited -or $proc.MainWindowHandle -eq 0){throw 'No widget window detected'}
- $root=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
- if($root.Current.ProcessId -ne $proc.Id){throw 'Not our UI'}
  "PASS initial state $(Wait-MeterState '1/3') ms"
  $again=Start-Process -FilePath $bin -WindowStyle Hidden -PassThru
  if(!$again.WaitForExit(8000) -or $again.ExitCode -ne 0){throw 'second instance did not yield'}
@@ -93,6 +142,15 @@ try{
  "PASS revoked evidence $(Wait-MeterState '2/3') ms"
  Invoke-MeterButton (Get-MeterItem 'later')
  "PASS tab selected $(Wait-MeterState '1/3' 'project-later-demo') ms"
+ "PASS four files count as one $(Wait-MeterState '1/1' 'project-bundle-demo') ms"
+ Remove-Item -LiteralPath "$trial/part4.md"
+ "PASS missing last member $(Wait-MeterState '0/1' 'project-bundle-demo') ms"
+ [IO.File]::WriteAllText("$trial/part4.md",'part-4')
+ "PASS restored last member $(Wait-MeterState '1/1' 'project-bundle-demo') ms"
+ [IO.File]::WriteAllText("$trial/part2.md",'part-X')
+ "PASS equal size corruption $(Wait-MeterState '0/1' 'project-bundle-demo') ms"
+ [IO.File]::WriteAllText("$trial/part2.md",'part-2')
+ "PASS recovered group $(Wait-MeterState '1/1' 'project-bundle-demo') ms"
  [IO.File]::WriteAllText($watchLog,"start`nend`n")
  "PASS log completed $(Wait-MeterState '2/3' 'project-later-demo') ms"
  [IO.File]::WriteAllText($watchFile,'changed')

@@ -20,7 +20,7 @@ try {
  $targets=@((@($model.projects)+@($model.upcoming)) | Where-Object {$_ -and $_.id -ceq $Project})
  if($targets.Count -ne 1) {throw 'Expected exactly one matching project'}
  $tasks=@($targets[0].checks|Where-Object {$_.id -ceq $Step})
- if($tasks.Count -ne 1 -or $null -eq $tasks[0].status -or $tasks[0].file -or $tasks[0].log) {throw 'Only a manual item can be updated'}
+ if($tasks.Count -ne 1 -or $null -eq $tasks[0].status -or $null -ne $tasks[0].files -or $null -ne $tasks[0].file -or $null -ne $tasks[0].log) {throw 'Only a manual item can be updated'}
  $task=$tasks[0]
  $task.status=$Status.ToLowerInvariant()
  $task | Add-Member -MemberType NoteProperty -Name evidence -Value ($Evidence.Trim()) -Force
