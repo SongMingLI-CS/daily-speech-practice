@@ -43,3 +43,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local diagnostics, user backups and browser runs
+*.speechpack
+__pycache__/
+*.pyc
+/test-results/
+/playwright-report/
