@@ -1,0 +1,10 @@
+# Keep local progress, file fingerprints, machine preferences and previews out of commits.
+*.exe
+*.ico
+*.tmp
+*.ini
+*.log
+*.png
+summary.txt
+preview-error.txt
+进度清单.json

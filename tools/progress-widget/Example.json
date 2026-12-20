@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "demo",
+      "name": "示例项目",
+      "scope": "本机验证",
+      "folder": "示例交付",
+      "note": "按当前阶段检查，下一阶段另计",
+      "accent": "teal",
+      "checks": [
+        {
+          "id": "build",
+          "title": "构建离线包",
+          "status": "done",
+          "evidence": "本地样例，仅用于展示清单格式"
+        },
+        {
+          "id": "qa",
+          "title": "确认可离线打开",
+          "status": "running",
+          "evidence": "本地样例，仅用于展示清单格式"
+        },
+        {
+          "id": "accept",
+          "title": "核对交付文件",
+          "status": "pending"
+        }
+      ]
+    }
+  ]
+}
