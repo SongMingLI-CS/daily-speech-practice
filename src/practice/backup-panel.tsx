@@ -90,14 +90,26 @@ export function BackupPanel({ store, clips, changed }: Props) {
     if (ready) {
       const name = fileName.current;
       await act(
-        "准备导出…",
+        nativeAudio() ? "等待系统保存…" : "准备导出…",
         async () => {
-          await exportBlob(ready, name);
+          const result = await exportBlob(ready, name);
+          if (nativeAudio() && result !== "verified") {
+            setIssue(
+              result === "cancelled"
+                ? "已取消保存。可直接重试，也可关闭窗口。"
+                : result === "unverified"
+                  ? "无法核对文件。请先在另一台设备恢复验证，或换个位置重新保存。"
+                  : "保存失败或文件不完整。请检查空间，换个位置重新保存。",
+            );
+            return;
+          }
+          const part = "第 " + (batch + 1) + " / " + groups.length + " 包";
           setResult(
-            (nativeAudio() ? "请在系统文件选择器中保存" : "请检查浏览器下载列表") +
-              "，共 " +
-              groups.length +
-              " 个分包。请逐一保存。",
+            (result === "verified"
+              ? "已保存并核对" + part + "。"
+              : "请在浏览器下载列表检查" + part + "。") +
+              (groups.length > 1 ? "请逐包保存。" : "") +
+              "换设备后请先恢复并回听。",
           );
           setMode(null);
           setReady(null);

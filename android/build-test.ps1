@@ -27,7 +27,7 @@ try {
     foreach ($file in 'android.html','studio.js','studio.css') {
         Copy-Item -LiteralPath (Join-Path $root "out/offline/$file") -Destination "$build/assets"
     }
-    $manifest=[IO.File]::ReadAllText("$src/AndroidManifest.xml").Replace('<manifest ','<manifest package="cn.dailyvoice.practice" android:versionCode="1" android:versionName="1.0.0" ')
+    $manifest=[IO.File]::ReadAllText("$src/AndroidManifest.xml").Replace('<manifest ','<manifest package="cn.dailyvoice.practice" android:versionCode="2" android:versionName="1.0.1" ')
     [IO.File]::WriteAllText("$build/AndroidManifest.xml",$manifest,[Text.UTF8Encoding]::new($false))
     Invoke-CheckedTool "$tools/aapt2.exe" @('compile','--dir',"$src/res",'-o',"$build/res.zip")
     Invoke-CheckedTool "$tools/aapt2.exe" @('link','-I',$platform,'--manifest',"$build/AndroidManifest.xml",'--min-sdk-version','28','--target-sdk-version','36','-A',"$build/assets",'-o',"$build/raw.apk","$build/res.zip")

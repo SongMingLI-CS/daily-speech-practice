@@ -1,10 +1,16 @@
 """Replay only packaged WebView assets, injecting a synthetic bridge instead of Java."""
 
-import base64, zipfile, sys, secrets
+import base64
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import zipfile
 from pathlib import Path
-from playwright.sync_api import sync_playwright, expect
+
 from fixtures import root, site
-import tempfile, subprocess, os
+from playwright.sync_api import expect, sync_playwright
 
 base = "https://practice.localhost/"
 with tempfile.TemporaryDirectory(prefix="daily-tone-") as tmp:
@@ -132,7 +138,14 @@ window.PracticeAndroid={
  pickBackup(id){setTimeout(()=>window.dispatchEvent(new CustomEvent('practice-backup',{detail:{id,bytes:window.backup.length}})),15)},
  readBackup(id,offset){return btoa(window.backup.slice(offset,offset+49152))},
  releaseBackup(id){window.backupReleased=id},
- finishFile(){if(file.type==="application/octet-stream"){window.backup=out.join("");return;}window.complete=(out.join('')===sound);window.dispatchEvent(new CustomEvent('practice-notice',{detail:'录音已导出'}));},
+ finishFile(id){if(file.type==="application/octet-stream"){
+   window.backup=out.join("");
+   const emit=(request,status)=>window.dispatchEvent(new CustomEvent('practice-export',{detail:{id:request,status}}))
+   if(window.lastRequest)emit(window.lastRequest,'verified');
+   window.lastRequest=id;
+   if(window.exportResult!=='hold')setTimeout(()=>emit(id,window.exportResult||'verified'),25);
+   return;
+ }window.complete=(out.join('')===sound);window.dispatchEvent(new CustomEvent('practice-notice',{detail:'录音已导出'}));},
  openSettings(){window.wasOpened=true},
  setDark(value){document.documentElement.dataset.mockDark=String(value)},
  restore(){
@@ -241,8 +254,39 @@ with sync_playwright() as p:
         page.get_by_label("备份口令", exact=True).fill(secret)
         page.get_by_label("再次输入口令", exact=True).fill(secret)
         click("生成加密备份")
+        send("window.exportResult='cancelled'")
         click("保存备份文件")
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text(
+            "已取消保存"
+        )
+        original_pack = send("window.backup.length")
+        send("window.firstPack=window.backup;window.exportResult='failed'")
+        click("保存备份文件")
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text(
+            "保存失败"
+        )
+        send("window.exportResult='unverified'")
+        click("保存备份文件")
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text(
+            "无法核对"
+        )
+        send("window.previousRequest=window.lastRequest;window.exportResult='hold'")
+        click("保存备份文件")
+        page.wait_for_function(
+            "() => !!window.lastRequest && window.lastRequest !== window.previousRequest"
+        )
+        expect(page.get_by_role("dialog")).to_have_count(1)
+        expect(btn("等待系统保存…")).to_be_disabled()
+        assert send("window.backup===window.firstPack && !!window.lastRequest")
+        assert original_pack == send("window.backup.length")
+        send(
+            "window.dispatchEvent(new CustomEvent('practice-export',{detail:{id:lastRequest,status:'verified'}}))"
+        )
         expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(page.get_by_text("已保存并核对第 1 / 1 包", exact=False)).to_be_visible()
+        print(
+            "PASS cancelled, failed, unverified and stale export replies cannot claim success; retry preserves the archive"
+        )
         assert send(
             'file.name.endsWith(".speechpack") && backup.startsWith("DSPBK001") && backup.length > 2*fixtureSound.length && !backup.includes(fixtureSound.slice(0,256))'
         )
@@ -359,20 +403,19 @@ with sync_playwright() as p:
         print(
             "PASS no outside page or network requests, no unhandled exceptions in bridge simulation"
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 -- keep form values and raw browser errors out of logs
         import traceback
 
         print(
             "FAIL",
             type(e).__name__,
-            str(e)[:220],
             [
                 (Path(t.filename).name, t.lineno)
                 for t in traceback.extract_tb(e.__traceback__)
                 if t.filename.endswith("qa-apk.py")
             ],
-            faults,
-            external,
+            len(faults),
+            len(external),
         )
         snap("bug")
         sys.exit(1)

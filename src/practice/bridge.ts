@@ -18,7 +18,7 @@ export interface NativeAudio {
   changePlay(id: string, position: number, rate: number): void;
   exportFile(name: string, type: string): void;
   writeChunk(data: string): void;
-  finishFile(): void;
+  finishFile(requestId: string): void;
   pickBackup(id: string): void;
   readBackup(id: string, offset: number): string;
   releaseBackup(id: string): void;
@@ -127,6 +127,33 @@ export async function pickAndroidBackup() {
   }
 }
 
+type BackupResult = "verified" | "cancelled" | "failed" | "unverified";
+function finishBackup(native: NativeAudio) {
+  const id = uid();
+  return new Promise<BackupResult>((resolve) => {
+    function finish(result: BackupResult) {
+      clearTimeout(timer);
+      window.removeEventListener("practice-export", receive);
+      resolve(result);
+    }
+    function receive(event: Event) {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.id !== id) return;
+      const status = detail.status;
+      finish(
+        status === "verified" || status === "cancelled" || status === "unverified" ? status : "failed",
+      );
+    }
+    const timer = setTimeout(() => finish("unverified"), 600000);
+    window.addEventListener("practice-export", receive);
+    try {
+      native.finishFile(id);
+    } catch {
+      finish("failed");
+    }
+  });
+}
+
 export async function exportBlob(blob: Blob, name: string) {
   const native = nativeAudio();
   if (native) {
@@ -135,7 +162,8 @@ export async function exportBlob(blob: Blob, name: string) {
     try {
       native.exportFile(name, blob.type.split(";")[0]);
       await forEachAudioChunk(blob, (chunk) => native.writeChunk(chunk));
-      native.finishFile();
+      if (blob.type === "application/octet-stream") return await finishBackup(native);
+      native.finishFile("");
     } finally {
       exporting = false;
     }

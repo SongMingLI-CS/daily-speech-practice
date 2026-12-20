@@ -71,7 +71,7 @@ public final class MainActivity extends Activity {
     private byte[] exportBytes;
     private volatile String importing;
     private volatile byte[] importBytes;
-    private boolean exportingBackup;
+    private String exportId;
 
     private final Runnable sample = new Runnable() {
         @Override public void run() {
@@ -446,17 +446,31 @@ public final class MainActivity extends Activity {
         },"ReadPracticeBackup").start();
     }
 
-    private void pick(String name,String type,byte[] data) {
-        if(exportBytes!=null || data.length<1 || data.length>MAX_BYTES) {
-            event("notice","","无法导出，请稍后重试");return;
+    private void exportResult(String id,String status) {
+        if (destroyed) return;
+        if (id == null) {
+            String message="verified".equals(status)?"录音已导出":
+                "cancelled".equals(status)?"已取消导出":"导出失败，请检查空间和文件权限";
+            event("notice","",message);
+            return;
+        }
+        js("window.dispatchEvent(new CustomEvent('practice-export',{detail:{id:"+JSONObject.quote(id)+
+            ",status:"+JSONObject.quote(status)+"}}))");
+    }
+
+    private void pick(String name,String type,byte[] data,String id) {
+        if(exportBytes!=null || data.length<1 || data.length>MAX_BYTES || !foreground) {
+            exportResult(id,"failed");return;
         }
         exportBytes=data;
-        exportingBackup="application/octet-stream".equals(type);
+        exportId=id;
         try{
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(type).putExtra(Intent.EXTRA_TITLE,name).putExtra(Intent.EXTRA_LOCAL_ONLY,true);
             startActivityForResult(intent,EXPORT);
-        }catch(RuntimeException ex){exportBytes=null;event("notice","","未找到系统文件管理器");}
+        }catch(RuntimeException ex){
+            exportBytes=null;exportId=null;exportResult(id,"failed");
+        }
     }
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
@@ -466,20 +480,32 @@ public final class MainActivity extends Activity {
             return;
         }
         if(code!=EXPORT)return;
-        final boolean backup=exportingBackup;
+        final String id=exportId;exportId=null;
         byte[] bytes=exportBytes;exportBytes=null;
-        if(result!=RESULT_OK||data==null||data.getData()==null){event("notice","","已取消导出");return;}
         if(bytes==null){event("notice","","导出已中断，请重新选择文件");return;}
-        Uri file=data.getData();
-        if(!"content".equals(file.getScheme())){event("notice","","请用系统文件选择器保存");return;}
+        if(result!=RESULT_OK){exportResult(id,"cancelled");return;}
+        Uri file=data==null?null:data.getData();
+        if(file==null || !"content".equals(file.getScheme())){exportResult(id,"failed");return;}
         new Thread(()->{
-            try(OutputStream stream=getContentResolver().openOutputStream(file,"w")) {
+            try(OutputStream stream=getContentResolver().openOutputStream(file,"wt")) {
                 if(stream==null)throw new IOException();
                 stream.write(bytes);stream.flush();
             } catch(IOException|RuntimeException ex){
-                main.post(()->event("notice","","导出失败，请检查空间和文件权限"));return;
+                main.post(()->exportResult(id,"failed"));return;
             }
-            main.post(()->event("notice","",backup?"加密备份已导出":"录音已导出"));
+            // A picker may create an empty placeholder. Only report a verified
+            // backup after closing the writer and checking all bytes through EOF.
+            if(id!=null) {
+                try(InputStream input=getContentResolver().openInputStream(file)){
+                    if(input==null){main.post(()->exportResult(id,"unverified"));return;}
+                    if(!SavedArchive.matches(input,bytes)){
+                        main.post(()->exportResult(id,"failed"));return;
+                    }
+                }catch(IOException|RuntimeException error){
+                    main.post(()->exportResult(id,"unverified"));return;
+                }
+            }
+            main.post(()->exportResult(id,"verified"));
         },"ExportAudio").start();
     }
 
@@ -513,7 +539,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         destroyed=true;requested=null;
-        importing=null;importBytes=null;exportBytes=null;
+        importing=null;importBytes=null;exportBytes=null;exportId=null;
         finishRecording(false);
         main.removeCallbacksAndMessages(null);
         if(tts!=null){quiet();tts.shutdown();tts=null;}
@@ -627,11 +653,14 @@ public final class MainActivity extends Activity {
                 buffer.write(part,0,part.length);
             }catch(IllegalArgumentException ex){buffer=null;}
         }
-        @JavascriptInterface public void finishFile(){
-            if(buffer==null){post(()->event("notice","","无法导出这份录音"));return;}
+        @JavascriptInterface public void finishFile(String requestId){
+            final String id=valid(requestId)?requestId:null;
+            if(buffer==null || ("application/octet-stream".equals(mime)!=(id!=null))){
+                buffer=null;post(()->exportResult(id,"failed"));return;
+            }
             final byte[] data=buffer.toByteArray();buffer=null;
             final String title=name,type=mime;
-            post(()->pick(title,type,data));
+            post(()->pick(title,type,data,id));
         }
         @JavascriptInterface public void openSettings(){
             post(()->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
