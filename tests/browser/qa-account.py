@@ -164,8 +164,11 @@ with sync_playwright() as pw:
                 ),
                 times=1,
             )
-            click("登录")
-            expect(page.get_by_role("alert")).to_contain_text(label)
+            with page.expect_response(auth_path) as response:
+                click("登录")
+            assert response.value.status == code
+            # Next.js also mounts a route announcer with role="alert".
+            expect(page.locator("form").get_by_role("alert")).to_contain_text(label)
         passed("模拟登录服务不可用、限流与凭据错误，三者给出不同指引")
         page.get_by_role("link", name="注册新账号").click()
         fill("name", "测试练习者")
