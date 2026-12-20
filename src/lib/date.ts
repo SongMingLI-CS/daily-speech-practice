@@ -1,12 +1,14 @@
 export const DEFAULT_TIME_ZONE = "Asia/Shanghai";
 
 export function formatDateKey(date: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolveTimeZone(timeZone),
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(date);
+  }).formatToParts(date);
+  const field = (type: string) => parts.find((p) => p.type === type)!.value;
+  return [field("year").padStart(4, "0"), field("month"), field("day")].join("-");
 }
 
 /**
@@ -25,12 +27,11 @@ export function isValidTimeZone(value: string): boolean {
 
 /** 把不可信或缺失的时区归一为可用的时区。 */
 export function resolveTimeZone(value: string | null | undefined): string {
-  return value && isValidTimeZone(value) ? value : DEFAULT_TIME_ZONE;
+  return typeof value === "string" && value.length > 0 && isValidTimeZone(value)
+    ? value
+    : DEFAULT_TIME_ZONE;
 }
 
-export function getTodayDateString(
-  timeZone = DEFAULT_TIME_ZONE,
-  now: Date = new Date(),
-): string {
+export function getTodayDateString(timeZone = DEFAULT_TIME_ZONE, now: Date = new Date()): string {
   return formatDateKey(now, timeZone);
 }

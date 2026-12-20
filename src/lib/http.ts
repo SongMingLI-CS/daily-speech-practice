@@ -42,6 +42,7 @@ export async function fetchWithRetry(
       if (!RETRYABLE_STATUS.has(response.status) || attempt === retries) {
         return response;
       }
+      await response.body?.cancel().catch(() => {});
       lastError = new Error(`HTTP ${response.status}`);
     } catch (error) {
       lastError = error;

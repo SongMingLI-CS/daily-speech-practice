@@ -1,282 +1,141 @@
 import { randomUUID } from "node:crypto";
-
-import { and, eq, lt } from "drizzle-orm";
-import { NextRequest } from "next/server";
-
+import { and, eq, gt, lt, sql } from "drizzle-orm";
+import type { NextRequest } from "next/server";
+import { z } from "zod";
 import { getCurrentUser } from "@/auth";
 import { db } from "@/db";
-import { exerciseGenerationLocks, exercises } from "@/db/schema";
+import { exerciseGenerationLocks as locks, exercises } from "@/db/schema";
 import { getRateLimitResponse } from "@/lib/api-rate-limit";
 import { apiError, apiSuccess } from "@/lib/api-response";
 import { getTodayDateString } from "@/lib/date";
-import {
-  fetchExercisesByDate,
-  loadExercisesWithProgress,
-} from "@/lib/exercise-queries";
-import { fetchWithRetry } from "@/lib/http";
+import { fetchExercisesByDate, loadExercisesWithProgress } from "@/lib/exercise-queries";
+import { callProvider } from "@/lib/provider";
 import { getUserTimeZone } from "@/lib/user-settings";
-import {
-  type ExerciseCount,
-  type ExerciseLanguage,
-  type GenerateExercisesData,
-} from "@/types/exercise";
+import { lessonsFor, type Language } from "@/practice/library";
+import { validateExercises } from "@/lib/generation";
 
-const VALID_LANGUAGES = ["zh", "en"] as const;
-const VALID_COUNTS = [1, 3, 5] as const;
-const GENERATION_LEASE_MS = 90_000;
+export const maxDuration = 90;
+const schema = z.object({
+  language: z.enum(["zh", "en"]),
+  count: z.union([z.literal(1), z.literal(3), z.literal(5)]),
+});
 
-interface GenerateRequestBody {
-  language: ExerciseLanguage;
-  count: ExerciseCount;
-}
-
-interface GeneratedExercisePayload {
-  title: string;
-  category: string;
-  content: string;
-}
-
-const SYSTEM_PROMPT = `你是专业的口才训练教练和语言专家。请生成适合每日朗读训练的文本。
-中文内容需要有感染力和画面感；英文内容应现代、自然、有节奏感。
-你必须且只能返回标准 JSON 数组，不要包含 Markdown 标记。每项格式为：
-{"title":"标题","category":"分类名","content":"正文，可使用 \\n 换行"}`;
-
-function parseRequestBody(body: unknown): GenerateRequestBody {
-  if (!body || typeof body !== "object") throw new Error("请求体格式无效");
-  const { language, count } = body as Partial<GenerateRequestBody>;
-  if (!language || !VALID_LANGUAGES.includes(language)) {
-    throw new Error("language 必须是 'zh' 或 'en'");
-  }
-  if (count === undefined || !VALID_COUNTS.includes(count)) {
-    throw new Error("count 必须是 1、3 或 5");
-  }
-  return { language, count };
-}
-
-function parseDeepSeekExercises(rawContent: string): GeneratedExercisePayload[] {
-  let cleaned = rawContent.trim();
-  const fencedMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fencedMatch) cleaned = fencedMatch[1].trim();
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    throw new Error("AI_RESPONSE_INVALID");
-  }
-  if (!Array.isArray(parsed)) throw new Error("AI_RESPONSE_INVALID");
-
-  return parsed.map((item) => {
-    if (!item || typeof item !== "object") throw new Error("AI_RESPONSE_INVALID");
-    const { title, category, content } = item as Record<string, unknown>;
-    if (
-      typeof title !== "string" ||
-      typeof category !== "string" ||
-      typeof content !== "string" ||
-      !title.trim() ||
-      !category.trim() ||
-      !content.trim()
-    ) {
-      throw new Error("AI_RESPONSE_INVALID");
+async function material(language: Language, day: string, need: number, prior: string[], owner: string) {
+  const key = process.env.DEEPSEEK_API_KEY;
+  if (key && process.env.ENABLE_AI_MATERIAL === "1") {
+    const model = "deepseek-chat";
+    try {
+      return await callProvider(
+        { operationId: owner, stage: "generate", model },
+        "https://api.deepseek.com/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+          body: JSON.stringify({
+            model,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "请写原创口才练习，返回纯 JSON 数组，每项仅含 title、category、content 三个字符串，内容适合日常朗读。",
+              },
+              {
+                role: "user",
+                content:
+                  "生成 " + need + " 篇 " + language + " 朗读材料。每篇中文约 100 字，英文约 70 词。",
+              },
+            ],
+            temperature: 0.65,
+            max_tokens: 3200,
+          }),
+        },
+        45000,
+        (response) => {
+          const raw = z
+            .object({
+              choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1),
+            })
+            .parse(response);
+          return validateExercises(raw.choices[0].message.content, language, need, prior);
+        },
+      );
+    } catch {
+      /* Unusable upstream output falls back to curated material. */
     }
-    return {
-      title: title.trim().slice(0, 120),
-      category: category.trim().slice(0, 60),
-      content: content.trim().slice(0, 10_000),
-    };
-  });
-}
-
-async function acquireGenerationLock(language: ExerciseLanguage, today: string) {
-  const ownerToken = randomUUID();
-  const now = new Date();
-  const lockedUntil = new Date(now.getTime() + GENERATION_LEASE_MS);
-  const [lock] = await db
-    .insert(exerciseGenerationLocks)
-    .values({ date: today, language, ownerToken, lockedUntil })
-    .onConflictDoUpdate({
-      target: [exerciseGenerationLocks.date, exerciseGenerationLocks.language],
-      set: { ownerToken, lockedUntil },
-      setWhere: lt(exerciseGenerationLocks.lockedUntil, now),
-    })
-    .returning({ ownerToken: exerciseGenerationLocks.ownerToken });
-
-  return lock?.ownerToken === ownerToken ? ownerToken : null;
-}
-
-async function releaseGenerationLock(
-  language: ExerciseLanguage,
-  today: string,
-  ownerToken: string,
-) {
-  await db
-    .delete(exerciseGenerationLocks)
-    .where(
-      and(
-        eq(exerciseGenerationLocks.date, today),
-        eq(exerciseGenerationLocks.language, language),
-        eq(exerciseGenerationLocks.ownerToken, ownerToken),
-      ),
-    );
-}
-
-async function buildResponse(
-  userId: string,
-  language: ExerciseLanguage,
-  count: ExerciseCount,
-  today: string,
-  cached: boolean,
-  generated: number,
-): Promise<GenerateExercisesData> {
-  const { exercises, completedExerciseIds } = await loadExercisesWithProgress(
-    userId,
-    language,
-    count,
-    today,
-  );
-  return {
-    cached,
-    generated,
-    date: today,
-    language,
-    count,
-    exercises,
-    completedExerciseIds,
-  };
-}
-
-async function generateExercisesWithDeepSeek(
-  language: ExerciseLanguage,
-  count: number,
-): Promise<GeneratedExercisePayload[]> {
-  const apiKey = process.env.DEEPSEEK_API_KEY;
-  if (!apiKey) throw new Error("AI_NOT_CONFIGURED");
-
-  const response = await fetchWithRetry(
-    "https://api.deepseek.com/v1/chat/completions",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: "deepseek-chat",
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: `生成 ${count} 篇语言为 ${language} 的练习。` },
-        ],
-        temperature: 0.8,
-      }),
-    },
-    {
-      timeoutMs: 60_000,
-      retries: 2,
-      onRetry: (attempt, error) =>
-        console.warn("[generate] DeepSeek retry", { attempt, error }),
-    },
-  );
-
-  if (!response.ok) throw new Error("AI_PROVIDER_ERROR");
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) throw new Error("AI_RESPONSE_INVALID");
-
-  const generated = parseDeepSeekExercises(content);
-  if (generated.length !== count) throw new Error("AI_RESPONSE_INVALID");
-  return generated;
+  }
+  return lessonsFor(day, language, 5)
+    .filter((x) => !prior.includes(x.content))
+    .slice(0, need)
+    .map(({ title, category, content }) => ({ title, category, content }));
 }
 
 export async function POST(request: NextRequest) {
-  const currentUser = await getCurrentUser();
-  if (!currentUser) return apiError("UNAUTHORIZED", "请先登录", 401);
-  const limited = await getRateLimitResponse(
-    "generate",
-    currentUser.id,
-    "生成请求过于频繁，请稍后再试",
-  );
-  if (limited) return limited;
-
-  let body: GenerateRequestBody;
+  const user = await getCurrentUser();
+  if (!user) return apiError("UNAUTHORIZED", "请先登录", 401);
+  const parsed = schema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return apiError("VALIDATION_ERROR", "请选择练习语言和篇数", 400);
+  const { language, count } = parsed.data;
+  const date = getTodayDateString(await getUserTimeZone(user.id));
+  const response = async (generated: number) =>
+    apiSuccess({
+      cached: !generated,
+      generated,
+      date,
+      language,
+      count,
+      ...(await loadExercisesWithProgress(user.id, language, count, date)),
+    });
+  const busy = () => apiError("GENERATION_IN_PROGRESS", "练习正在更新，请稍后刷新", 409);
+  const token = randomUUID();
+  const owned = and(eq(locks.date, date), eq(locks.language, language), eq(locks.ownerToken, token));
   try {
-    body = parseRequestBody(await request.json());
-  } catch (error) {
-    return apiError(
-      "VALIDATION_ERROR",
-      error instanceof Error ? error.message : "请求参数不正确",
-      400,
-    );
-  }
-
-  const { language, count } = body;
-
-  try {
-    // 与打卡/连续天数保持同一时区口径：以用户设置的时区判定「今天」。
-    const timeZone = await getUserTimeZone(currentUser.id);
-    const today = getTodayDateString(timeZone);
-    const existing = await fetchExercisesByDate(language, today);
-    if (existing.length >= count) {
-      return apiSuccess(
-        await buildResponse(currentUser.id, language, count, today, true, 0),
-      );
-    }
-
-    const ownerToken = await acquireGenerationLock(language, today);
-    if (!ownerToken) {
-      return apiError(
-        "GENERATION_IN_PROGRESS",
-        "今日练习正在生成，请稍后重试",
-        409,
-      );
-    }
-
+    if ((await fetchExercisesByDate(language, date)).length >= count) return await response(0);
+    const limited = await getRateLimitResponse("generate", user.id, "生成请求太频繁，请稍后再试");
+    if (limited) return limited;
+    const lease = { ownerToken: token, lockedUntil: sql`clock_timestamp() + interval '75 seconds'` };
+    const [acquired] = await db
+      .insert(locks)
+      .values({ date, language, ...lease })
+      .onConflictDoUpdate({
+        target: [locks.date, locks.language],
+        set: lease,
+        setWhere: lt(locks.lockedUntil, sql`clock_timestamp()`),
+      })
+      .returning();
+    if (!acquired) return busy();
     try {
-      const refreshed = await fetchExercisesByDate(language, today);
-      if (refreshed.length < count) {
-        const need = count - refreshed.length;
-        const generated = await generateExercisesWithDeepSeek(language, need);
-        await db
-          .insert(exercises)
-          .values(
-            generated.map((item, offset) => ({
-              ...item,
-              language,
-              date: today,
-              index: refreshed.length + offset + 1,
-            })),
-          )
-          .onConflictDoNothing();
-
-        return apiSuccess(
-          await buildResponse(currentUser.id, language, count, today, false, need),
-          "今日练习生成成功",
-        );
-      }
-
-      return apiSuccess(
-        await buildResponse(currentUser.id, language, count, today, true, 0),
+      const refreshed = await fetchExercisesByDate(language, date);
+      const need = count - refreshed.length;
+      if (need <= 0) return await response(0);
+      const generated = await material(
+        language,
+        date,
+        need,
+        refreshed.map((x) => x.content),
+        token,
       );
+      const committed = await db.transaction(async (tx) => {
+        const [lock] = await tx
+          .select()
+          .from(locks)
+          .where(and(owned, gt(locks.lockedUntil, sql`clock_timestamp()`)))
+          .for("update");
+        if (!lock) return false;
+        const used = new Set(refreshed.map((x) => x.index));
+        const free = [1, 2, 3, 4, 5].filter((i) => !used.has(i));
+        await tx
+          .insert(exercises)
+          .values(generated.map((item, i) => ({ ...item, language, date, index: free[i] })));
+        return true;
+      });
+      return committed ? await response(need) : busy();
     } finally {
-      try {
-        await releaseGenerationLock(language, today, ownerToken);
-      } catch (releaseError) {
-        console.error("[release exercise generation lock]", releaseError);
-      }
+      await db
+        .delete(locks)
+        .where(owned)
+        .catch(() => console.warn("[generation] lease will expire"));
     }
-  } catch (error) {
-    console.error("[POST /api/exercises/generate]", error);
-    const reason = error instanceof Error ? error.message : "";
-    if (reason === "AI_NOT_CONFIGURED") {
-      return apiError("AI_NOT_CONFIGURED", "AI 生成服务未配置，请联系管理员", 503);
-    }
-    if (reason === "AI_PROVIDER_ERROR") {
-      return apiError("AI_PROVIDER_ERROR", "AI 服务暂时不可用，请稍后重试", 502);
-    }
-    if (reason === "AI_RESPONSE_INVALID") {
-      return apiError("AI_RESPONSE_INVALID", "AI 返回内容格式异常，请重试", 502);
-    }
-    return apiError("GENERATION_FAILED", "生成练习失败，请稍后重试", 500);
+  } catch {
+    return apiError("GENERATION_FAILED", "获取练习失败，请稍后重试", 503);
   }
 }

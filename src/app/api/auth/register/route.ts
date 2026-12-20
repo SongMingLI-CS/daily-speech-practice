@@ -30,11 +30,7 @@ export async function POST(request: NextRequest) {
 
   const parsed = registerSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return apiError(
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "注册信息格式不正确",
-      400,
-    );
+    return apiError("VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "注册信息格式不正确", 400);
   }
 
   const { email, name, password } = parsed.data;
@@ -59,8 +55,7 @@ export async function POST(request: NextRequest) {
 
     return apiSuccess({ id: userId, email, name }, "注册成功", 201);
   } catch (error) {
-    console.error("[POST /api/auth/register]", error);
-    if (isUniqueViolation(error)) {
+    if (isUniqueViolation(error) || (error instanceof Error && isUniqueViolation(error.cause))) {
       return apiError("EMAIL_ALREADY_EXISTS", "该邮箱已注册", 409);
     }
     return apiError("REGISTER_FAILED", "注册失败，请稍后重试", 500);

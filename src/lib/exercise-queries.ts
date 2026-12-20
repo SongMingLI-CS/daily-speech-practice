@@ -18,10 +18,7 @@ export interface ExercisesWithProgress {
 }
 
 /** 读取某天某语言已生成的全部练习（按展示顺序）。 */
-export async function fetchExercisesByDate(
-  language: ExerciseLanguage,
-  date: string,
-) {
+export async function fetchExercisesByDate(language: ExerciseLanguage, date: string) {
   return db
     .select()
     .from(exercises)
@@ -56,19 +53,21 @@ export async function loadUserProgress(
       lastError: userProgress.lastError,
     })
     .from(userProgress)
-    .where(
-      and(
-        eq(userProgress.userId, userId),
-        inArray(userProgress.exerciseId, exerciseIds),
-      ),
-    );
+    .where(and(eq(userProgress.userId, userId), inArray(userProgress.exerciseId, exerciseIds)));
 
   return {
     completedExerciseIds: buildCompletedExerciseIds(
       records.filter((record) => record.status === "completed"),
     ),
     progressByExerciseId: new Map(
-      records.map((record) => [record.exerciseId, record]),
+      records.map((record) => [
+        record.exerciseId,
+        {
+          ...record,
+          audioUrl: record.status === "completed" ? `/api/progress/${record.exerciseId}/audio` : null,
+          lastError: null,
+        },
+      ]),
     ),
   };
 }

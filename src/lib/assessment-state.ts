@@ -1,12 +1,9 @@
 import type { UserProgress } from "@/db/schema";
-import type {
-  AssessmentStatusPayload,
-  SpeechAssessment,
-} from "@/types/assessment";
+import type { AssessmentStatusPayload, SpeechAssessment } from "@/types/assessment";
 
 export const MAX_ASSESSMENT_ATTEMPTS = 3;
-/** 单个评分任务的最坏耗时约 2.5 分钟（转写 90s + 精修 60s + 下载），租约取 5 分钟。 */
-export const PROCESSING_LEASE_MS = 5 * 60_000;
+/** Storage 25s, legacy decode 15s, transcription 70s, optional text coaching 25s; leave a write margin. */
+export const PROCESSING_LEASE_MS = 180_000;
 
 export function toSpeechAssessment(
   row: {
@@ -19,19 +16,29 @@ export function toSpeechAssessment(
     audioUrl: string | null;
     audioDurationMs: number | null;
     assessedAt: Date | null;
+    scoreVersion?: string;
+    practiceDay?: string | null;
+    feedbackSource?: string | null;
+    recognitionConfidence?: number | null;
+    speakingRate?: number | null;
   },
   exerciseId: number,
 ): SpeechAssessment {
   return {
     overallScore: row.score ?? 0,
-    pronunciationScore: row.pronunciationScore ?? 0,
-    fluencyScore: row.fluencyScore ?? 0,
-    completenessScore: row.completenessScore ?? 0,
+    pronunciationScore: row.pronunciationScore,
+    scoreVersion: row.scoreVersion ?? "legacy",
+    practiceDay: row.practiceDay,
+    feedbackSource: row.feedbackSource,
+    recognitionConfidence: row.recognitionConfidence,
+    speakingRate: row.speakingRate,
+    fluencyScore: row.fluencyScore,
+    completenessScore: row.completenessScore,
     transcript: row.transcript ?? "",
     feedback: row.feedback ?? "",
-    audioUrl: row.audioUrl ?? `/api/progress/${exerciseId}/audio`,
+    audioUrl: `/api/progress/${exerciseId}/audio`,
     durationMs: row.audioDurationMs ?? 0,
-    assessedAt: row.assessedAt?.toISOString() ?? new Date(0).toISOString(),
+    assessedAt: row.assessedAt?.toISOString() ?? null,
   };
 }
 
@@ -55,14 +62,14 @@ export function toAssessmentPayload(
 ): AssessmentStatusPayload {
   return {
     status: row.status,
-    assessment:
-      row.status === "completed" ? toSpeechAssessment(row, exerciseId) : null,
+    assessment: row.status === "completed" ? toSpeechAssessment(row, exerciseId) : null,
     error: row.status === "failed" ? (row.lastError ?? "语音评分失败，请重试") : null,
     attempts: row.attempts,
     maxAttempts: MAX_ASSESSMENT_ATTEMPTS,
   };
 }
 
+/** Legacy data reader for migration tests. Live acquisition is a single conditional update. */
 export type AssessmentStartOutcome =
   | { kind: "missing" }
   | { kind: "stale_audio" }

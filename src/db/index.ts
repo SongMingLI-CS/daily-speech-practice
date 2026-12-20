@@ -17,7 +17,14 @@ function getDatabaseUrl(): string {
 
 export function getDb(): Database {
   if (!dbInstance) {
-    dbInstance = drizzle(postgres(getDatabaseUrl(), { max: 1 }), { schema });
+    dbInstance = drizzle(
+      postgres(getDatabaseUrl(), {
+        max: process.env.DB_POOL_SIZE === "4" ? 4 : 1,
+        connect_timeout: 8,
+        idle_timeout: 20,
+      }),
+      { schema },
+    );
   }
   return dbInstance;
 }
@@ -32,3 +39,5 @@ export const db: Database = new Proxy({} as Database, {
     return typeof value === "function" ? value.bind(instance) : value;
   },
 });
+
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];

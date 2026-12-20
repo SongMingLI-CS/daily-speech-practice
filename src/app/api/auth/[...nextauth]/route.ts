@@ -27,7 +27,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ne
       if (error instanceof RateLimitConfigurationError) {
         console.error("[rate-limit] Production login limiter is not configured");
       } else {
-        console.error("[rate-limit] Login limiter request failed", error);
+        console.error("[rate-limit] Login limiter request failed");
       }
       return NextResponse.json(
         { url: new URL("/login?error=ServiceUnavailable", request.url).toString() },

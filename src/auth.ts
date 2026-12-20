@@ -1,7 +1,6 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-
+import { headers } from "next/headers";
 import { compare } from "bcryptjs";
 import { and, eq } from "drizzle-orm";
 import { getServerSession, type NextAuthOptions } from "next-auth";
@@ -10,7 +9,7 @@ import GitHubProvider from "next-auth/providers/github";
 import GoogleProvider from "next-auth/providers/google";
 
 import { db } from "@/db";
-import { oauthAccounts, userCredentials, userSettings, users } from "@/db/schema";
+import { oauthAccounts, userCredentials, users } from "@/db/schema";
 import { loginSchema } from "@/lib/auth-validation";
 
 const providers: NextAuthOptions["providers"] = [
@@ -28,6 +27,7 @@ const providers: NextAuthOptions["providers"] = [
         .select({
           id: users.id,
           name: users.name,
+          sessionVersion: users.sessionVersion,
           email: users.email,
           image: users.image,
           passwordHash: userCredentials.passwordHash,
@@ -43,6 +43,7 @@ const providers: NextAuthOptions["providers"] = [
 
       return {
         id: account.id,
+        sessionVersion: account.sessionVersion,
         name: account.name,
         email: account.email,
         image: account.image,
@@ -78,8 +79,14 @@ export const authOptions: NextAuthOptions = {
       if (!account || account.provider === "credentials") return true;
 
       const [linkedAccount] = await db
-        .select({ userId: oauthAccounts.userId })
+        .select({
+          userId: users.id,
+          version: users.sessionVersion,
+          email: users.email,
+          name: users.name,
+        })
         .from(oauthAccounts)
+        .innerJoin(users, eq(users.id, oauthAccounts.userId))
         .where(
           and(
             eq(oauthAccounts.provider, account.provider),
@@ -88,63 +95,49 @@ export const authOptions: NextAuthOptions = {
         )
         .limit(1);
 
-      if (linkedAccount) {
-        user.id = linkedAccount.userId;
-        return true;
-      }
-
-      const email = user.email?.trim().toLowerCase();
-      if (!email) return false;
-
-      const [existingUser] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, email))
-        .limit(1);
-      const userId = existingUser?.id ?? randomUUID();
-
-      if (existingUser) {
-        await db
-          .insert(oauthAccounts)
-          .values({
-            provider: account.provider,
-            providerAccountId: account.providerAccountId,
-            userId,
-          })
-          .onConflictDoNothing();
-      } else {
-        await db.transaction(async (tx) => {
-          await tx.insert(users).values({
-            id: userId,
-            email,
-            name: user.name?.trim() || email.split("@")[0],
-            image: user.image,
-            emailVerified: new Date(),
-          });
-          await tx.insert(oauthAccounts).values({
-            provider: account.provider,
-            providerAccountId: account.providerAccountId,
-            userId,
-          });
-          await tx.insert(userSettings).values({ userId });
-        });
-      }
-
-      user.id = userId;
+      // Only previously linked providers may sign in. Email alone cannot bind identities.
+      if (!linkedAccount) return false;
+      user.id = linkedAccount.userId;
+      user.email = linkedAccount.email;
+      user.name = linkedAccount.name;
+      user.sessionVersion = linkedAccount.version;
       return true;
     },
     jwt({ token, user }) {
-      if (user?.id) token.sub = user.id;
+      if (user?.id) {
+        token.sub = user.id;
+        token.version = user.sessionVersion;
+        token.authenticatedAt = Date.now();
+      }
       return token;
     },
-    session({ session, token }) {
-      if (session.user && token.sub) session.user.id = token.sub;
-      return session;
+    async session({ session, token }) {
+      if (
+        !token.sub ||
+        typeof token.version !== "number" ||
+        typeof token.authenticatedAt !== "number"
+      ) {
+        return { expires: new Date(0).toISOString() };
+      }
+      const [live] = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          sessionVersion: users.sessionVersion,
+        })
+        .from(users)
+        .where(and(eq(users.id, token.sub), eq(users.sessionVersion, token.version)))
+        .limit(1);
+      if (!live) return { expires: new Date(0).toISOString() };
+      return { ...session, user: { ...live, authenticatedAt: token.authenticatedAt } };
     },
   },
 };
 
 export async function getCurrentUser() {
   const session = await getServerSession(authOptions);
+  const expected = (await headers()).get("x-practice-account");
+  if (expected && expected !== session?.user?.id) return null;
   return session?.user?.id ? session.user : null;
 }

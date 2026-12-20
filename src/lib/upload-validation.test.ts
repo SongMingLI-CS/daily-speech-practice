@@ -11,6 +11,8 @@ import {
 describe("uploadRequestSchema", () => {
   it("accepts a valid upload request", () => {
     const result = uploadRequestSchema.parse({
+      requestId: "1871a162-adca-48ac-8888-030892183618",
+      revision: 0,
       exerciseId: 1,
       contentType: "audio/webm",
       sizeBytes: 1_000,
@@ -21,16 +23,20 @@ describe("uploadRequestSchema", () => {
   it("accepts ogg and mp4 content types", () => {
     expect(
       uploadRequestSchema.parse({
+        requestId: "1871a162-adca-48ac-8888-030892183618",
+        revision: 0,
         exerciseId: 1,
         contentType: "audio/ogg; codecs=opus",
-        sizeBytes: 1,
+        sizeBytes: 1000,
       }).contentType,
     ).toContain("audio/ogg");
     expect(
       uploadRequestSchema.parse({
+        requestId: "1871a162-adca-48ac-8888-030892183618",
+        revision: 0,
         exerciseId: 1,
         contentType: "audio/mp4",
-        sizeBytes: 1,
+        sizeBytes: 1000,
       }).contentType,
     ).toBe("audio/mp4");
   });
@@ -38,16 +44,20 @@ describe("uploadRequestSchema", () => {
   it("rejects non-audio content types", () => {
     expect(
       uploadRequestSchema.safeParse({
+        requestId: "1871a162-adca-48ac-8888-030892183618",
+        revision: 0,
         exerciseId: 1,
         contentType: "video/mp4",
-        sizeBytes: 1,
+        sizeBytes: 1000,
       }).success,
     ).toBe(false);
     expect(
       uploadRequestSchema.safeParse({
+        requestId: "1871a162-adca-48ac-8888-030892183618",
+        revision: 0,
         exerciseId: 1,
         contentType: "application/octet-stream",
-        sizeBytes: 1,
+        sizeBytes: 1000,
       }).success,
     ).toBe(false);
   });
@@ -55,6 +65,8 @@ describe("uploadRequestSchema", () => {
   it("rejects oversized uploads", () => {
     expect(
       uploadRequestSchema.safeParse({
+        requestId: "1871a162-adca-48ac-8888-030892183618",
+        revision: 0,
         exerciseId: 1,
         contentType: "audio/webm",
         sizeBytes: MAX_AUDIO_BYTES + 1,
@@ -65,53 +77,25 @@ describe("uploadRequestSchema", () => {
   it("rejects a non-positive exercise id", () => {
     expect(
       uploadRequestSchema.safeParse({
+        requestId: "1871a162-adca-48ac-8888-030892183618",
+        revision: 0,
         exerciseId: 0,
         contentType: "audio/webm",
-        sizeBytes: 1,
+        sizeBytes: 1000,
       }).success,
     ).toBe(false);
   });
 });
 
 describe("uploadCompleteSchema", () => {
-  it("accepts a valid completion payload", () => {
-    const result = uploadCompleteSchema.parse({
-      exerciseId: 1,
-      objectKey: "audio/u/1/k.webm",
-      durationMs: 5_000,
-    });
-    expect(result.durationMs).toBe(5_000);
+  const body = { uploadId: "1871a162-adca-48ac-8888-030892183618", exerciseId: 1, durationMs: 5000 };
+  it("accepts an opaque authorization id", () =>
+    expect(uploadCompleteSchema.safeParse(body).success).toBe(true));
+  it.each([999, MAX_DURATION_MS + 1])("rejects invalid duration %d", (durationMs) => {
+    expect(uploadCompleteSchema.safeParse({ ...body, durationMs }).success).toBe(false);
   });
-
-  it("rejects a duration below the minimum", () => {
-    expect(
-      uploadCompleteSchema.safeParse({
-        exerciseId: 1,
-        objectKey: "audio/u/1/k.webm",
-        durationMs: 999,
-      }).success,
-    ).toBe(false);
-  });
-
-  it("rejects a duration above the maximum", () => {
-    expect(
-      uploadCompleteSchema.safeParse({
-        exerciseId: 1,
-        objectKey: "audio/u/1/k.webm",
-        durationMs: MAX_DURATION_MS + 1,
-      }).success,
-    ).toBe(false);
-  });
-
-  it("rejects an empty object key", () => {
-    expect(
-      uploadCompleteSchema.safeParse({
-        exerciseId: 1,
-        objectKey: "",
-        durationMs: 5_000,
-      }).success,
-    ).toBe(false);
-  });
+  it("does not trust client object paths", () =>
+    expect(uploadCompleteSchema.safeParse({ ...body, objectKey: "x" }).success).toBe(false));
 });
 
 describe("extensionFor", () => {

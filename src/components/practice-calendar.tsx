@@ -1,139 +1,91 @@
-"use client";
+import { useState } from "react";
+import { ButtonIcon } from "@/practice/ui";
 
-import { useEffect, useState } from "react";
-
-interface CalendarDay {
-  date: string;
-  count: number;
-  score: number;
-}
-
-interface CalendarData {
-  month: string;
-  practiced: number;
-  avgScore: number;
-  todayPracticed: boolean;
-  days: CalendarDay[];
-}
-
-const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
-
-function monthKeyOf(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function shiftMonth(month: string, delta: number): string {
-  const [year, monthIndex] = month.split("-").map(Number);
-  const shifted = new Date(year, monthIndex - 1 + delta, 1);
-  return monthKeyOf(shifted);
-}
-
-export function PracticeCalendar() {
-  const currentMonth = monthKeyOf(new Date());
-  const [month, setMonth] = useState(currentMonth);
-  const [data, setData] = useState<CalendarData | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/progress/calendar?month=${month}`)
-      .then((response) => response.json())
-      .then((payload: unknown) => {
-        if (cancelled) return;
-        const body = payload as { code?: string; data?: CalendarData };
-        if (body.code === "OK" && body.data && body.data.month === month) {
-          setData(body.data);
-        }
-      })
-      .catch(() => {
-        // 日历加载失败不影响主流程
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [month]);
-
-  if (!data) {
-    return (
-      <div className="rounded-2xl border border-white/10 bg-black/20 p-4 text-xs text-white/40 backdrop-blur-md">
-        日历加载中...
-      </div>
-    );
-  }
-
-  const [year, monthIndex] = month.split("-").map(Number);
-  const daysInMonth = new Date(year, monthIndex, 0).getDate();
-  const leadingBlanks = new Date(year, monthIndex - 1, 1).getDay();
-  const byDate = new Map(data.days.map((day) => [day.date, day]));
-  const isFutureMonth = month.localeCompare(currentMonth) > 0;
-
+export function PracticeCalendar({
+  today,
+  days,
+  selected,
+  choose,
+}: {
+  today: string;
+  days: Set<string>;
+  selected: string;
+  choose: (day: string) => void;
+}) {
+  const [month, setMonth] = useState(today.slice(0, 7));
+  const [y, m] = month.split("-").map(Number);
+  const previous = (n: number) => new Date(Date.UTC(y, m - 1 + n, 1, 12)).toISOString().slice(0, 7);
+  const start = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  const length = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const count = Array.from(days).filter((day) => day.startsWith(month)).length;
   return (
-    <div className="animate-rise-in rounded-2xl border border-white/10 bg-black/20 p-4 backdrop-blur-md">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <div>
-          <p className="text-xs tracking-widest text-white/50">打卡日历</p>
-          <p className="mt-0.5 text-sm font-medium text-amber-100/90">
-            {year} 年 {monthIndex} 月
-          </p>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-white/60">
-          <span>本月 {data.practiced} 天</span>
-          {data.practiced > 0 && <span>· 平均 {data.avgScore}</span>}
+    <section className="card side calendar">
+      <div className="row apart">
+        <h3>
+          {y} 年 {m} 月
+        </h3>
+        <div className="row tight">
+          <ButtonIcon
+            name="prev"
+            label="上个月"
+            onClick={() => {
+              setMonth(previous(-1));
+              choose("");
+            }}
+          />
+          <ButtonIcon
+            name="more"
+            label="下个月"
+            disabled={month >= today.slice(0, 7)}
+            onClick={() => {
+              setMonth(previous(1));
+              choose("");
+            }}
+          />
         </div>
       </div>
-
-      <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-white/35">
-        {WEEKDAY_LABELS.map((label) => (
-          <div key={label} className="py-1">
-            {label}
-          </div>
+      <div className="month-grid">
+        {"一二三四五六日".split("").map((x) => (
+          <small key={x}>{x}</small>
         ))}
-      </div>
-
-      <div className="grid grid-cols-7 gap-1">
-        {Array.from({ length: leadingBlanks }).map((_, index) => (
-          <div key={`blank-${index}`} />
+        {Array.from({ length: start }, (_, i) => (
+          <span key={"f" + i} />
         ))}
-        {Array.from({ length: daysInMonth }).map((_, index) => {
-          const day = index + 1;
-          const date = `${month}-${String(day).padStart(2, "0")}`;
-          const practice = byDate.get(date);
-          const isToday = date === currentMonth + `-${String(new Date().getDate()).padStart(2, "0")}`;
+        {Array.from({ length }, (_, i) => {
+          const key = month + "-" + String(i + 1).padStart(2, "0");
+          const done = days.has(key);
           return (
-            <div
-              key={date}
-              title={practice ? `${date} · ${practice.count} 次 · 均分 ${practice.score}` : date}
-              className={`relative flex aspect-square items-center justify-center rounded-lg text-xs transition-colors ${
-                practice
-                  ? "bg-amber-200/20 text-amber-100 hover:bg-amber-200/30"
-                  : "text-white/25 hover:bg-white/5"
-              } ${isToday ? "ring-1 ring-amber-200/60" : ""}`}
+            <button
+              key={key}
+              className={
+                (done ? "done " : "") +
+                (key === today ? "today " : "") +
+                (selected === key ? "chosen" : "")
+              }
+              disabled={!done}
+              aria-label={key + (done ? " 已打卡" : " 未打卡")}
+              aria-pressed={selected === key}
+              onClick={() => choose(selected === key ? "" : key)}
             >
-              <span className="leading-none">{day}</span>
-              {practice && practice.count > 1 && (
-                <span className="absolute bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-amber-300/70" />
-              )}
-            </div>
+              {i + 1}
+            </button>
           );
         })}
       </div>
-
-      <div className="mt-3 flex items-center justify-between">
+      <div className="row apart">
+        <span className="muted small">
+          本月已打卡 <b>{count}</b> 天
+        </span>
         <button
-          type="button"
-          onClick={() => setMonth((value) => shiftMonth(value, -1))}
-          className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white/60 transition-colors hover:bg-white/10"
+          className="text-btn"
+          onClick={() => {
+            choose("");
+            setMonth(today.slice(0, 7));
+          }}
         >
-          ← 上月
-        </button>
-        <button
-          type="button"
-          disabled={isFutureMonth}
-          onClick={() => setMonth((value) => shiftMonth(value, 1))}
-          className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white/60 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          下月 →
+          回到今天
         </button>
       </div>
-    </div>
+    </section>
   );
 }

@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  DEFAULT_TIME_ZONE,
-  getTodayDateString,
-  isValidTimeZone,
-  resolveTimeZone,
-} from "@/lib/date";
+import { DEFAULT_TIME_ZONE, getTodayDateString, isValidTimeZone, resolveTimeZone } from "@/lib/date";
 
 describe("getTodayDateString", () => {
   const instant = new Date("2026-01-01T00:30:00.000Z");
@@ -17,6 +12,10 @@ describe("getTodayDateString", () => {
   it("shifts the date based on timezone", () => {
     expect(getTodayDateString("America/New_York", instant)).toBe("2025-12-31");
     expect(getTodayDateString("UTC", instant)).toBe("2026-01-01");
+  });
+
+  it("survives an unreadable time zone in an old recording context", () => {
+    expect(getTodayDateString("Invalid/Legacy", new Date("2026-01-01T18:00:00Z"))).toBe("2026-01-02");
   });
 
   it("defaults to Asia/Shanghai and current time", () => {

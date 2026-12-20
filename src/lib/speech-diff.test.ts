@@ -31,6 +31,23 @@ describe("splitSentences", () => {
     ]);
   });
 
+  it("keeps trailing quotes and repeated punctuation with the speaker", () => {
+    const text = "她说：“停一下！”然后问：“准备好了吗？！”";
+    expect(splitSentences(text).map((x) => x.text)).toEqual([
+      "她说：“停一下！”",
+      "然后问：“准备好了吗？！”",
+    ]);
+    for (const row of splitSentences(text)) expect(text.slice(row.start, row.end)).toBe(row.text);
+  });
+
+  it("keeps decimals together without consuming following lines", () => {
+    expect(splitSentences('Read 1.25 times.\n"Ready?" Next.').map((x) => x.text)).toEqual([
+      "Read 1.25 times.",
+      '"Ready?"',
+      "Next.",
+    ]);
+  });
+
   it("returns empty for empty input", () => {
     expect(splitSentences("")).toEqual([]);
   });

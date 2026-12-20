@@ -1,179 +1,139 @@
 "use client";
-
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { getProviders, signIn } from "next-auth/react";
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Brand, Icon } from "@/practice/icons";
+import { Landscape } from "@/practice/landscape";
+import { api, RequestFailure } from "@/practice/cloud";
+import { Notice } from "@/practice/ui";
+import { registerSchema } from "@/lib/auth-validation";
 
-type AuthMode = "login" | "register";
-
-interface OAuthProviderOption {
-  id: string;
-  name: string;
+function signInIssue(error?: string | null, status?: number) {
+  if (error === "RateLimited" || status === 429) return "尝试次数较多，请稍后重试";
+  if (error === "ServiceUnavailable" || !error || (status ?? 0) >= 500)
+    return "登录服务暂时无法访问，可先在本机练习。";
+  if (error === "CredentialsSignin") return "邮箱或密码不正确，请检查后再试";
+  if (error.startsWith("OAuth") || error === "AccessDenied")
+    return "未能登录。第三方登录仅支持此前已绑定的账号。";
+  return "登录未完成，请稍后重试或返回本机练习。";
 }
-
-function readMessage(payload: unknown, fallback: string): string {
-  if (!payload || typeof payload !== "object") return fallback;
-  const message = (payload as Record<string, unknown>).message;
-  return typeof message === "string" ? message : fallback;
-}
-
-export function AuthForm({ mode }: { mode: AuthMode }) {
-  const router = useRouter();
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [oauthProviders, setOauthProviders] = useState<OAuthProviderOption[]>([]);
-  const isRegister = mode === "register";
-
+export function AuthForm({ mode }: { mode: "register" | "login" }) {
+  const registering = mode === "register";
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+  const [providers, setProviders] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => {
-    void getProviders().then((providers) => {
-      if (!providers) return;
-      setOauthProviders(
-        Object.values(providers)
-          .filter((provider) => provider.type === "oauth")
-          .map(({ id, name }) => ({ id, name })),
-      );
-    });
+    getProviders()
+      .then((data) => {
+        if (data) setProviders(Object.values(data).filter((x) => x.type === "oauth"));
+        const error = new URLSearchParams(location.search).get("error");
+        if (error) setIssue(signInIssue(error));
+      })
+      .catch(() => setIssue("登录服务暂时无法访问，可先在本机练习。"));
   }, []);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSubmitting(true);
-    setError(null);
-
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setIssue("");
+    let registered = false;
     try {
-      if (isRegister) {
-        const response = await fetch("/api/auth/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, email, password }),
-        });
-        const payload: unknown = await response.json();
-        if (!response.ok) throw new Error(readMessage(payload, "注册失败"));
+      const fields = Object.fromEntries(new FormData(e.currentTarget));
+      if (registering) {
+        const parsed = registerSchema.safeParse(fields);
+        if (!parsed.success) {
+          setIssue(parsed.error.issues[0]?.message ?? "请检查填写的信息");
+          return;
+        }
+        await api("auth/register", "POST", parsed.data);
+        registered = true;
       }
-
       const result = await signIn("credentials", {
-        email,
-        password,
+        email: fields.email,
+        password: fields.password,
         redirect: false,
       });
-      if (!result?.ok) {
-        const message =
-          result?.error === "RateLimited"
-            ? "登录尝试过于频繁，请稍后再试"
-            : result?.error === "ServiceUnavailable"
-              ? "登录服务暂时不可用"
-              : "邮箱或密码不正确";
-        throw new Error(message);
+      if (!result?.ok || result.error) {
+        setIssue(registered ? "注册成功，请稍后直接登录" : signInIssue(result?.error, result?.status));
+        return;
       }
-
-      router.replace("/");
-      router.refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "请求失败，请稍后重试");
+      // Use a single fresh document for the new identity. A second in-flight
+      // route refresh can otherwise undo the user’s first navigation.
+      window.location.replace("/");
+    } catch (err) {
+      setIssue(
+        err instanceof RequestFailure
+          ? err.message
+          : registered
+            ? "账号已创建，请稍后登录"
+            : "服务暂时不可用，请稍后再试",
+      );
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
-
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-[#152820] via-[#10241c] to-[#0a1a12] px-4 py-12 text-white">
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -left-1/4 top-0 h-96 w-96 rounded-full bg-amber-300/5 blur-3xl" />
-        <div className="absolute -right-1/4 bottom-0 h-96 w-96 rounded-full bg-emerald-300/5 blur-3xl" />
-      </div>
-
-      <section className="animate-rise-in relative w-full max-w-sm rounded-3xl border border-white/10 bg-black/25 p-6 shadow-2xl shadow-black/40 backdrop-blur-md sm:p-8">
-        <p className="mb-3 text-xs uppercase tracking-[0.28em] text-amber-200/60">
-          Daily Speech Practice
-        </p>
-        <h1 className="mb-2 text-3xl font-semibold text-amber-50">
-          {isRegister ? "创建账号" : "欢迎回来"}
-        </h1>
-        <p className="mb-8 text-sm leading-6 text-white/50">
-          {isRegister ? "每个账号拥有独立的练习进度与个人设置。" : "登录后继续今天的表达训练。"}
-        </p>
-
-        <form className="space-y-4" onSubmit={handleSubmit}>
-          {isRegister && (
-            <label className="block text-sm text-white/75">
-              昵称
+    <main className="auth-wrap">
+      <div className="auth card">
+        <div className="cover">
+          <Landscape />
+          <Link prefetch={false} href="/">
+            <Brand />
+          </Link>
+        </div>
+        <section className="auth-inner">
+          <h1>{registering ? "创建账号" : "欢迎回来"}</h1>
+          <p>登录后可查看云端练习。访客录音仍保留在本机，不会自动上传。</p>
+          <form className="stack" onSubmit={submit}>
+            {registering && (
+              <label>
+                昵称
+                <input name="name" autoComplete="nickname" maxLength={40} required />
+              </label>
+            )}
+            <label>
+              邮箱
+              <input name="email" autoComplete="email" type="email" required maxLength={254} />
+            </label>
+            <label>
+              密码
               <input
+                name="password"
+                type="password"
+                autoComplete={registering ? "new-password" : "current-password"}
+                minLength={registering ? 8 : 1}
+                maxLength={72}
                 required
-                maxLength={40}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                className="mt-2 w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-white outline-none transition-colors placeholder:text-white/25 focus:border-amber-200/50 focus:bg-white/[0.07]"
               />
             </label>
-          )}
-          <label className="block text-sm text-white/75">
-            邮箱
-            <input
-              required
-              type="email"
-              autoComplete="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              className="mt-2 w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-white outline-none transition-colors placeholder:text-white/25 focus:border-amber-200/50 focus:bg-white/[0.07]"
-            />
-          </label>
-          <label className="block text-sm text-white/75">
-            密码
-            <input
-              required
-              type="password"
-              minLength={8}
-              maxLength={72}
-              autoComplete={isRegister ? "new-password" : "current-password"}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              className="mt-2 w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-white outline-none transition-colors placeholder:text-white/25 focus:border-amber-200/50 focus:bg-white/[0.07]"
-            />
-          </label>
-
-          {error && (
-            <p className="rounded-xl border border-red-400/30 bg-red-950/40 px-4 py-3 text-sm text-red-200">
-              {error}
-            </p>
-          )}
-
-          <button
-            disabled={submitting}
-            className="w-full rounded-xl bg-gradient-to-r from-amber-200/90 to-amber-100/80 px-4 py-3 font-semibold text-[#1A3020] shadow-lg shadow-amber-900/20 transition-all hover:from-amber-100 hover:to-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {submitting ? "处理中..." : isRegister ? "注册并登录" : "登录"}
-          </button>
-        </form>
-
-        {oauthProviders.length > 0 && (
-          <div className="mt-6 space-y-3 border-t border-white/10 pt-6">
-            {oauthProviders.map((provider) => (
+            {registering && <small>至少 8 个字符，包含英文字母和数字，最多 72 字节。</small>}
+            <Notice text={issue} />
+            <button className="primary" disabled={busy}>
+              {busy ? "处理中…" : registering ? "注册并登录" : "登录"}
+              <Icon name="next" size={18} />
+            </button>
+          </form>
+          {!registering &&
+            providers.map((p) => (
               <button
-                key={provider.id}
-                type="button"
-                onClick={() => signIn(provider.id, { callbackUrl: "/" })}
-                className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-medium text-white transition hover:border-white/25 hover:bg-white/10"
+                key={p.id}
+                className="soft"
+                disabled={busy}
+                onClick={() => void signIn(p.id, { callbackUrl: "/" })}
               >
-                使用 {provider.name} 继续
+                使用已绑定的 {p.name} 登录
               </button>
             ))}
+          <div className="row apart small">
+            <Link prefetch={false} href="/">
+              返回本机练习
+            </Link>
+            <Link prefetch={false} href={registering ? "/login" : "/register"}>
+              {registering ? "已有账号，去登录" : "注册新账号"}
+            </Link>
           </div>
-        )}
-
-        <p className="mt-6 text-sm text-white/50">
-          {isRegister ? "已有账号？" : "还没有账号？"}{" "}
-          <Link
-            className="text-amber-200/90 underline underline-offset-4 transition-colors hover:text-amber-100"
-            href={isRegister ? "/login" : "/register"}
-          >
-            {isRegister ? "直接登录" : "立即注册"}
-          </Link>
-        </p>
-      </section>
+        </section>
+      </div>
     </main>
   );
 }

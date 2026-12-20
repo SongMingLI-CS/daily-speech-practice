@@ -1,70 +1,65 @@
-"use client";
-
-function TrendChart({ points }: { points: Array<{ date: string; score: number }> }) {
-  if (points.length < 2) return null;
-
-  const width = 320;
-  const height = 110;
-  const padding = 16;
-  const xFor = (index: number) =>
-    padding + (index * (width - padding * 2)) / (points.length - 1);
-  const yFor = (score: number) =>
-    height - padding - (score / 100) * (height - padding * 2);
-  const line = points
-    .map(
-      (point, index) =>
-        `${index === 0 ? "M" : "L"}${xFor(index).toFixed(1)},${yFor(point.score).toFixed(1)}`,
-    )
+export function TrendChart({ points }: { points: Array<{ date: string; score: number }> }) {
+  if (!points.length) return null;
+  const last = points[points.length - 1];
+  if (points.length === 1)
+    return (
+      <section className="card side trend">
+        <h3>文字覆盖率</h3>
+        <p>
+          {last.date}　{last.score}%
+        </p>
+        <p className="small muted">再完成一天云端评分，就能对照两天的结果。</p>
+      </section>
+    );
+  const coords = points.map((point, index) => [
+    18 + (index * 284) / (points.length - 1),
+    100 - point.score * 0.85,
+  ]);
+  const line = coords
+    .map(([x, y], index) => `${index === 0 ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`)
     .join(" ");
-  const latest = points[points.length - 1].score;
-
   return (
-    <div className="animate-rise-in rounded-2xl border border-white/10 bg-black/20 p-4 backdrop-blur-md">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-xs tracking-widest text-white/50">近期评分趋势</span>
-        <span className="rounded-full border border-amber-200/20 bg-amber-200/10 px-2 py-0.5 text-xs text-amber-200/90">
-          最新 {latest}
-        </span>
+    <section className="card side trend">
+      <div className="row apart">
+        <h3>文字覆盖率</h3>
+        <span className="chip">最近 {points[points.length - 1]?.score}%</span>
       </div>
+      <p className="small muted">最近 {points.length} 个有评分的练习日，按日取平均值。</p>
       <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="w-full"
+        viewBox="0 0 320 120"
         role="img"
-        aria-label="近期评分趋势图"
+        aria-label={points.map((p) => p.date + " " + p.score + "%").join("，")}
       >
-        <line
-          x1={padding}
-          y1={height - padding}
-          x2={width - padding}
-          y2={height - padding}
-          stroke="rgba(255,255,255,0.15)"
-          strokeWidth="1"
-        />
-        <polyline
-          points={line}
-          fill="none"
-          stroke="rgba(253, 230, 138, 0.85)"
-          strokeWidth="2"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        {points.map((point, index) => (
-          <circle key={index} cx={xFor(index)} cy={yFor(point.score)} r="2.6" fill="#fde68a" />
+        {[15, 57.5, 100].map((y) => (
+          <path key={y} d={`M18 ${y}H302`} stroke="currentColor" opacity=".18" />
         ))}
-        <text x={padding} y={height - 4} className="fill-white/40 text-[9px]">
-          {points[0].date}
+        <path d={line} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
+        {coords.map(([x, y], index) => (
+          <circle key={index} cx={x} cy={y} r="3.5" fill="currentColor">
+            <title>
+              {points[index].date} · {points[index].score}%
+            </title>
+          </circle>
+        ))}
+        <text x="6" y="116" fontSize="11" fill="currentColor">
+          {points[0].date.slice(5)}
         </text>
-        <text
-          x={width - padding}
-          y={height - 4}
-          textAnchor="end"
-          className="fill-white/40 text-[9px]"
-        >
-          {points[points.length - 1].date}
+        <text x="314" y="116" textAnchor="end" fontSize="11" fill="currentColor">
+          {points[points.length - 1]?.date.slice(5)}
         </text>
       </svg>
-    </div>
+      <details>
+        <summary>查看每日数值</summary>
+        {points
+          .slice()
+          .reverse()
+          .map((p) => (
+            <div className="row apart small" key={p.date}>
+              <span>{p.date}</span>
+              <b>{p.score}%</b>
+            </div>
+          ))}
+      </details>
+    </section>
   );
 }
-
-export { TrendChart };

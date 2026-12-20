@@ -4,7 +4,7 @@ import {
   calculateCompletenessScore,
   calculateFluencyScore,
   calculateOverallScore,
-  calculatePronunciationConfidence,
+  recognitionConfidence,
 } from "@/lib/speech-score";
 
 describe("calculateCompletenessScore", () => {
@@ -29,36 +29,28 @@ describe("calculateCompletenessScore", () => {
   });
 });
 
-describe("calculatePronunciationConfidence", () => {
-  it("falls back to 70 without logprobs", () => {
-    expect(calculatePronunciationConfidence(undefined)).toBe(70);
-    expect(calculatePronunciationConfidence([])).toBe(70);
+describe("recognitionConfidence", () => {
+  it("reports missing data without logprobs", () => {
+    expect(recognitionConfidence(undefined)).toBeNull();
+    expect(recognitionConfidence([])).toBeNull();
   });
 
   it("returns 100 when every token has zero logprob", () => {
-    expect(
-      calculatePronunciationConfidence([{ logprob: 0 }, { logprob: 0 }]),
-    ).toBe(100);
+    expect(recognitionConfidence([{ logprob: 0 }, { logprob: 0 }])).toBe(100);
   });
 
   it("averages token probabilities", () => {
-    expect(
-      calculatePronunciationConfidence([{ logprob: -1 }, { logprob: -1 }]),
-    ).toBe(37);
+    expect(recognitionConfidence([{ logprob: -1 }, { logprob: -1 }])).toBe(37);
   });
 
   it("ignores missing or non-finite logprobs", () => {
     expect(
-      calculatePronunciationConfidence([
-        { logprob: 0 },
-        { logprob: undefined },
-        { logprob: Number.NaN },
-      ]),
+      recognitionConfidence([{ logprob: 0 }, { logprob: undefined }, { logprob: Number.NaN }]),
     ).toBe(100);
   });
 
   it("clamps very low confidence to 0", () => {
-    expect(calculatePronunciationConfidence([{ logprob: -100 }])).toBe(0);
+    expect(recognitionConfidence([{ logprob: -100 }])).toBe(0);
   });
 });
 
@@ -89,9 +81,7 @@ describe("calculateFluencyScore", () => {
 
 describe("calculateOverallScore", () => {
   it("applies the documented weights", () => {
-    expect(
-      calculateOverallScore({ pronunciation: 80, fluency: 60, completeness: 50 }),
-    ).toBe(64);
+    expect(calculateOverallScore({ pronunciation: 80, fluency: 60, completeness: 50 })).toBe(64);
   });
 
   it("returns 100 when all dimensions are perfect", () => {
@@ -105,9 +95,7 @@ describe("calculateOverallScore", () => {
   });
 
   it("clamps out-of-range input to 0-100", () => {
-    expect(
-      calculateOverallScore({ pronunciation: 150, fluency: 0, completeness: 0 }),
-    ).toBe(53);
+    expect(calculateOverallScore({ pronunciation: 150, fluency: 0, completeness: 0 })).toBe(53);
     expect(
       calculateOverallScore({
         pronunciation: 200,

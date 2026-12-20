@@ -1,262 +1,246 @@
-"use client";
-
-import { useEffect, useRef } from "react";
-
-import { useAudioRecorder, type AudioRecording } from "@/hooks/use-audio-recorder";
-import type { SpeechAssessment } from "@/types/assessment";
-import type { CompleteExercise, ExerciseLanguage } from "@/types/exercise";
-
+import { useEffect, useRef, useState } from "react";
+import { splitSentences } from "@/lib/speech-diff";
+import { Landscape } from "@/practice/landscape";
+import { Icon } from "@/practice/icons";
+import { ButtonIcon, Choice, Player, Notice, pauseAll } from "@/practice/ui";
+import { nativeAudio } from "@/practice/bridge";
+import { RecordBar, type RecorderProps } from "@/practice/record-bar";
+import { lessonLength } from "@/practice/library";
 import { SentenceDrill } from "./sentence-drill";
 
-interface AssessmentFailure {
-  message: string;
-  exhausted: boolean;
+interface Props extends RecorderProps {
+  size: number;
+  rate: number;
+  focused: boolean;
+  busy: boolean;
+  onSize: (v: number) => void;
+  focus: () => void;
+  onSentence: (n: number | null) => void;
 }
 
-interface ExerciseCardProps {
-  exercise: CompleteExercise;
-  language: ExerciseLanguage;
-  isSubmitting: boolean;
-  isCheckedIn: boolean;
-  isOtherRecording: boolean;
-  isScoring: boolean;
-  failure: AssessmentFailure | null;
-  assessment?: SpeechAssessment;
-  onRecordingChange: (exerciseId: number, active: boolean) => void;
-  onCheckIn: (id: number, recording: AudioRecording) => Promise<void>;
-  onRetry: (exerciseId: number) => void;
-  onRehearse: (exerciseId: number) => void;
-}
-
-function formatDuration(durationMs: number): string {
-  const totalSeconds = Math.floor(durationMs / 1_000);
-  return `${String(Math.floor(totalSeconds / 60)).padStart(2, "0")}:${String(totalSeconds % 60).padStart(2, "0")}`;
-}
-
-function ExerciseCard({
-  exercise,
-  language,
-  isSubmitting,
-  isCheckedIn,
-  isOtherRecording,
-  isScoring,
-  failure,
-  assessment,
-  onRecordingChange,
-  onCheckIn,
-  onRetry,
-  onRehearse,
-}: ExerciseCardProps) {
-  const recorder = useAudioRecorder();
-  const submittedRecordingUrlRef = useRef<string | null>(null);
-  const visibleScore = assessment?.overallScore ?? exercise.progress?.score;
-  const pronunciationScore =
-    assessment?.pronunciationScore ?? exercise.progress?.pronunciationScore;
-  const fluencyScore = assessment?.fluencyScore ?? exercise.progress?.fluencyScore;
-  const completenessScore =
-    assessment?.completenessScore ?? exercise.progress?.completenessScore;
-  const feedback = assessment?.feedback ?? exercise.progress?.feedback;
-  const transcript = assessment?.transcript ?? exercise.progress?.transcript ?? "";
-  const audioUrl = assessment?.audioUrl ?? exercise.progress?.audioUrl ?? recorder.recording?.url;
-  const canSubmit = Boolean(recorder.recording) && !isSubmitting && !isScoring;
-
+export function ExerciseCard(props: Props) {
+  const { lesson, rate, size, onSize, sentence, onSentence, busy, focused, focus, status } = props;
+  const { seconds, units } = lessonLength(lesson);
+  const [speaking, setSpeaking] = useState(false);
+  const [speechIssue, setSpeechIssue] = useState("");
+  const [fontMenu, setFontMenu] = useState(false);
+  const [highlight, setHighlight] = useState(true);
+  const utterance = useRef<SpeechSynthesisUtterance | null>(null);
+  const fontBox = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (recorder.status === "recorded" || recorder.status === "error") {
-      onRecordingChange(exercise.id, false);
+    if (sentence === null || innerWidth > 930) return;
+    const frame = requestAnimationFrame(() => {
+      const bar = toolbar.current;
+      const reader = bar?.closest(".reader-inner");
+      const line = reader?.querySelector(".prose");
+      const controls = reader?.querySelector(".record-area");
+      if (!bar || !line || !controls) return;
+      const bottom = Math.min(controls.getBoundingClientRect().top, innerHeight);
+      if (line.getBoundingClientRect().bottom > bottom - 8 || bar.getBoundingClientRect().top < 0) {
+        bar.scrollIntoView({ block: "start" });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sentence, size, focused]);
+  const result = status?.effectiveResult ?? status?.assessment;
+  const trace = result?.scoreVersion === "coverage-v2" ? result.transcript : undefined;
+  useEffect(() => {
+    function ended(e: Event) {
+      setSpeaking(false);
+      if ((e as CustomEvent).detail) setSpeechIssue((e as CustomEvent).detail);
     }
-  }, [exercise.id, onRecordingChange, recorder.status]);
-
-  useEffect(() => {
-    const currentRecording = recorder.recording;
-    if (
-      recorder.status !== "recorded" ||
-      !currentRecording ||
-      isCheckedIn ||
-      submittedRecordingUrlRef.current === currentRecording.url
-    ) {
+    function outside(e: PointerEvent) {
+      if (!fontBox.current?.contains(e.target as Node)) setFontMenu(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("speech-finished", ended);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("speech-finished", ended);
+      utterance.current = null;
+      pauseAll();
+    };
+  }, []);
+  function speak() {
+    pauseAll();
+    setSpeechIssue("");
+    if (speaking) return;
+    const lang = lesson.language === "zh" ? "zh-CN" : "en-US";
+    const text = sentence === null ? lesson.content : splitSentences(lesson.content)[sentence]?.text;
+    if (!text) return;
+    const native = nativeAudio();
+    if (native) {
+      setSpeaking(true);
+      native.speak(text, lang, rate);
       return;
     }
-    submittedRecordingUrlRef.current = currentRecording.url;
-    void onCheckIn(exercise.id, currentRecording);
-  }, [exercise.id, isCheckedIn, onCheckIn, recorder.recording, recorder.status]);
-
-  const startRecording = async () => {
-    onRecordingChange(exercise.id, true);
-    const started = await recorder.start();
-    if (!started) onRecordingChange(exercise.id, false);
-  };
-
-  const stopRecording = () => {
-    recorder.stop();
-    onRecordingChange(exercise.id, false);
-  };
-
+    const service = window.speechSynthesis;
+    const voice = service
+      ?.getVoices()
+      .find((v) => v.localService && v.lang.toLowerCase().startsWith(lesson.language));
+    if (!voice) {
+      setSpeechIssue("本机未发现对应语言的离线朗读声音。可在系统语音设置中添加，或直接开始练习。");
+      return;
+    }
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang;
+    u.voice = voice;
+    u.rate = rate;
+    u.onend = () => {
+      if (utterance.current === u) setSpeaking(false);
+    };
+    u.onerror = (e) => {
+      if (utterance.current !== u) return;
+      setSpeaking(false);
+      if (!["canceled", "interrupted"].includes(e.error))
+        setSpeechIssue("系统未能朗读，请检查本机语音设置。");
+    };
+    utterance.current = u;
+    setSpeaking(true);
+    service.speak(u);
+  }
   return (
-    <article className="group animate-rise-in relative overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04] p-6 shadow-xl backdrop-blur-sm transition-all duration-300 hover:border-amber-200/20 hover:bg-white/[0.06] sm:p-8">
-      <div className="pointer-events-none absolute -right-8 -top-8 h-32 w-32 rounded-full bg-amber-300/5 blur-2xl" />
-
-      <header className="mb-6 flex flex-col items-center gap-3 text-center">
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <span className="inline-flex rounded-full border border-amber-200/20 bg-amber-200/5 px-3 py-1 text-xs tracking-widest text-amber-200/80">
-            {exercise.category}
-          </span>
-          {isCheckedIn && (
-            <span className="inline-flex rounded-full border border-emerald-300/30 bg-emerald-400/10 px-3 py-1 text-xs tracking-widest text-emerald-200">
-              已打卡
+    <article className={"reader card picture-" + lesson.picture}>
+      <div className="cover">
+        <Landscape picture={lesson.picture} />
+        <div className="cover-copy">
+          <div className="eyebrow">
+            <span className="category">{lesson.category}</span>
+            <span>
+              {units} {lesson.language === "zh" ? "字" : "词"}
             </span>
-          )}
+            <i />约 {seconds} 秒
+          </div>
+          <h2 lang={lesson.language === "zh" ? "zh-CN" : "en"}>{lesson.title}</h2>
         </div>
-        <h2
-          className={`text-xl font-semibold leading-snug text-amber-50 sm:text-2xl ${
-            language === "zh" ? "font-[family-name:var(--font-noto-serif-sc)]" : ""
-          }`}
-        >
-          {exercise.title}
-        </h2>
-      </header>
-
-      <div
-        className={`mb-8 whitespace-pre-line text-base leading-8 text-white/85 sm:text-lg sm:leading-9 ${
-          language === "zh" ? "font-[family-name:var(--font-noto-serif-sc)]" : ""
-        }`}
-      >
-        {exercise.content}
       </div>
-
-      <p className="mb-6 text-center text-xs tracking-[0.3em] text-amber-200/40">
-        — 欢迎一起打卡学习 —
-      </p>
-
-      <div className="space-y-4 rounded-xl border border-white/10 bg-black/20 p-4">
-        <div className="flex items-center justify-between gap-3 text-xs text-white/50">
-          <span className="flex min-w-0 items-center gap-2">
-            {recorder.status === "recording" && (
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-300/60" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-300" />
-              </span>
-            )}
-            <span className="truncate">
-              {recorder.status === "recording"
-                ? "正在录音"
-                : recorder.status === "paused"
-                  ? "录音已暂停"
-                  : recorder.status === "requesting-permission"
-                    ? "等待麦克风权限"
-                    : recorder.recording
-                      ? "录音已完成"
-                      : "最长 03:00 · 已启用浏览器降噪"}
-            </span>
-          </span>
-          <span className="shrink-0">{formatDuration(recorder.elapsedMs)} / 03:00</span>
-        </div>
-
-        {(recorder.status === "recording" || recorder.status === "paused") && (
-          <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full rounded-full bg-amber-200 transition-[width] duration-100"
-              style={{ width: `${Math.max(3, recorder.level * 100)}%` }}
+      <div className="reader-inner">
+        <div ref={toolbar} className="toolbar row apart">
+          <Choice
+            label="练习模式"
+            options={[
+              ["all", "全文朗读"],
+              ["part", "逐句练习"],
+            ]}
+            value={sentence === null ? "all" : "part"}
+            onChange={(mode) => {
+              pauseAll();
+              onSentence(mode === "all" ? null : 0);
+            }}
+            disabled={busy}
+          />
+          <div className="row tight">
+            <button
+              className={"tool" + (speaking ? " active" : "")}
+              title="使用本机系统语音"
+              disabled={busy}
+              onClick={speak}
+            >
+              <Icon name={speaking ? "stop" : "speaker"} size={19} />
+              {speaking ? "停止" : "听示范"}
+            </button>
+            <div className="font-box" ref={fontBox}>
+              <button
+                className="font-button"
+                aria-expanded={fontMenu}
+                aria-label="调整字号"
+                onClick={() => setFontMenu((v) => !v)}
+              >
+                A<span>a</span>
+              </button>
+              {fontMenu && (
+                <div className="font-pop row">
+                  <ButtonIcon
+                    name="minus"
+                    label="缩小字号"
+                    disabled={busy || size === 0}
+                    onClick={() => onSize(size - 1)}
+                  />
+                  <span>{["小", "标准", "大", "特大"][size]}</span>
+                  <ButtonIcon
+                    name="plus"
+                    label="放大字号"
+                    disabled={busy || size === 3}
+                    onClick={() => onSize(size + 1)}
+                  />
+                </div>
+              )}
+            </div>
+            <ButtonIcon
+              name={focused ? "shrink" : "enlarge"}
+              label={focused ? "退出专注" : "专注朗读"}
+              active={focused}
+              onClick={focus}
             />
           </div>
+        </div>
+        <div className={"scale-" + size}>
+          <SentenceDrill
+            content={lesson.content}
+            language={lesson.language}
+            locked={busy}
+            index={sentence}
+            setIndex={(n) => {
+              pauseAll();
+              onSentence(n);
+            }}
+            transcript={highlight ? trace : undefined}
+          />
+        </div>
+        <Notice text={speechIssue} />
+        <div className="tip">
+          <Icon name="bulb" size={19} />
+          <span>
+            <strong>练习提示</strong>
+            {lesson.tip}
+          </span>
+        </div>
+        <RecordBar key={sentence ?? "whole"} {...props} />
+        {result && sentence === null && (
+          <section className="assessment">
+            <div className="row apart">
+              <strong>{status?.status === "completed" ? "本次反馈" : "上次有效反馈"}</strong>
+              <span className="chip">
+                {result.scoreVersion === "coverage-v2"
+                  ? `文字覆盖率 ${result.overallScore}%`
+                  : `旧版综合分 ${result.overallScore}`}
+              </span>
+            </div>
+            <p>{result.feedback}</p>
+            {trace && (
+              <p className="muted small">
+                转写语速约 {result.speakingRate} {lesson.language === "zh" ? "字" : "词"}/分 ·
+                识别置信度{" "}
+                {result.recognitionConfidence == null ? "未提供" : result.recognitionConfidence + "%"}
+                <br />
+                {result.feedbackSource === "text-coach"
+                  ? "文字建议由 AI 辅助生成"
+                  : "反馈来自文字对照规则"}
+                ，不评价声学发音。
+              </p>
+            )}
+            <details>
+              <summary>查看转写文字</summary>
+              <p>{result.transcript}</p>
+            </details>
+            {trace && (
+              <button className="text-btn" onClick={() => setHighlight((v) => !v)}>
+                {highlight ? "隐藏" : "显示"}未匹配标记
+              </button>
+            )}
+            {result.audioAvailable === false && <p className="muted small">这条旧记录没有可用录音。</p>}
+            {!busy && result.audioAvailable !== false && (
+              <Player
+                key={result.assessedAt}
+                source={result.audioUrl}
+                duration={result.durationMs}
+                name="云端有效录音"
+              />
+            )}
+          </section>
         )}
-
-        {audioUrl && <audio controls className="w-full" src={audioUrl} />}
-        {recorder.error && <p className="text-sm text-red-200">{recorder.error}</p>}
-
-        <div className="grid grid-cols-2 gap-3 sm:flex">
-          {(recorder.status === "idle" || recorder.status === "error") && (
-            <button
-              type="button"
-              disabled={isOtherRecording || isSubmitting || isCheckedIn}
-              onClick={startRecording}
-              className="rounded-lg border border-white/15 px-4 py-2 text-sm text-white/90 hover:bg-white/10 disabled:opacity-40"
-            >
-              开始录音
-            </button>
-          )}
-          {recorder.status === "recording" && (
-            <>
-              <button type="button" onClick={recorder.pause} className="rounded-lg border border-white/15 px-4 py-2 text-sm hover:bg-white/10">
-                暂停
-              </button>
-              <button type="button" onClick={stopRecording} className="rounded-lg border border-red-300/30 px-4 py-2 text-sm text-red-100 hover:bg-red-400/10">
-                完成录音
-              </button>
-            </>
-          )}
-          {recorder.status === "paused" && (
-            <>
-              <button type="button" onClick={recorder.resume} className="rounded-lg border border-white/15 px-4 py-2 text-sm hover:bg-white/10">
-                继续
-              </button>
-              <button type="button" onClick={stopRecording} className="rounded-lg border border-red-300/30 px-4 py-2 text-sm text-red-100 hover:bg-red-400/10">
-                完成录音
-              </button>
-            </>
-          )}
-          {recorder.status === "recorded" && (
-            <button type="button" disabled={isSubmitting} onClick={recorder.reset} className="rounded-lg border border-white/15 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-40">
-              重新录音
-            </button>
-          )}
-          {recorder.recording && !isCheckedIn && (
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={() => onCheckIn(exercise.id, recorder.recording!)}
-              className="rounded-lg bg-amber-200 px-4 py-2 text-sm font-medium text-[#1A3020] hover:bg-amber-100 disabled:opacity-40"
-            >
-              {isSubmitting ? "上传并评分中..." : isScoring ? "评分中..." : "重试上传与评分"}
-            </button>
-          )}
-        </div>
       </div>
-
-      {failure && (
-        <div className="mt-4 rounded-xl border border-red-300/20 bg-red-400/5 p-4">
-          <p className="text-sm leading-6 text-red-100">{failure.message}</p>
-          {!failure.exhausted && (
-            <button
-              type="button"
-              onClick={() => onRetry(exercise.id)}
-              disabled={isSubmitting || isScoring}
-              className="mt-3 rounded-lg border border-red-300/40 px-4 py-2 text-sm text-red-100 hover:bg-red-400/10 disabled:opacity-40"
-            >
-              重试评分
-            </button>
-          )}
-        </div>
-      )}
-
-      {visibleScore !== null && visibleScore !== undefined && (
-        <div className="mt-4 rounded-xl border border-emerald-300/20 bg-emerald-400/5 p-4">
-          <div className="mb-3 flex items-end justify-between">
-            <span className="text-sm text-emerald-100/70">综合评分</span>
-            <strong className="text-3xl text-emerald-100">{visibleScore}</strong>
-          </div>
-          <div className="grid grid-cols-3 gap-2 text-center text-xs text-white/60">
-            <span>发音 {pronunciationScore ?? "—"}</span>
-            <span>流利 {fluencyScore ?? "—"}</span>
-            <span>完整 {completenessScore ?? "—"}</span>
-          </div>
-          {feedback && <p className="mt-3 border-t border-white/10 pt-3 text-sm leading-6 text-white/70">{feedback}</p>}
-        </div>
-      )}
-
-      {transcript && (
-        <SentenceDrill
-          content={exercise.content}
-          transcript={transcript}
-          language={language}
-          onRehearse={() => {
-            onRehearse(exercise.id);
-            recorder.reset();
-          }}
-        />
-      )}
     </article>
   );
 }
-
-export { ExerciseCard };
-export type { AssessmentFailure, ExerciseCardProps };

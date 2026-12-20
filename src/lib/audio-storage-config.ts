@@ -1,3 +1,4 @@
+import { isServiceEndpoint } from "./service-endpoint";
 /**
  * 判断对象存储（Cloudflare R2）是否配置了真实可用的凭据。
  *
@@ -16,12 +17,11 @@ export interface R2Env {
 }
 
 export function isR2Configured(env: R2Env = process.env): boolean {
-  const { R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME } =
-    env;
+  const { R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME } = env;
   if (!R2_ENDPOINT || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
     return false;
   }
-  if (!/^https?:\/\//.test(R2_ENDPOINT)) return false;
+  if (!isServiceEndpoint(R2_ENDPOINT)) return false;
   if (
     PLACEHOLDER_PATTERN.test(
       `${R2_ENDPOINT} ${R2_ACCESS_KEY_ID} ${R2_SECRET_ACCESS_KEY} ${R2_BUCKET_NAME}`,

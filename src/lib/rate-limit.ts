@@ -1,5 +1,9 @@
 import "server-only";
 
+import { isServiceEndpoint } from "./service-endpoint";
+import { isIP } from "node:net";
+import { createHmac } from "node:crypto";
+import { LocalWindows } from "./rate-window";
 import { Ratelimit } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 import type { NextRequest } from "next/server";
@@ -10,6 +14,8 @@ export type RateLimitPolicy =
   | "generate"
   | "exercisesToday"
   | "upload"
+  | "uploadBody"
+  | "confirm"
   | "assessment"
   | "audio"
   | "checkin"
@@ -24,11 +30,6 @@ export interface RateLimitResult {
   reset: number;
 }
 
-interface LocalWindow {
-  count: number;
-  reset: number;
-}
-
 const POLICY_CONFIG: Record<
   RateLimitPolicy,
   { requests: number; windowMs: number; duration: "1 m" | "15 m" | "1 h" }
@@ -37,7 +38,11 @@ const POLICY_CONFIG: Record<
   register: { requests: 5, windowMs: 60 * 60_000, duration: "1 h" },
   generate: { requests: 10, windowMs: 60 * 60_000, duration: "1 h" },
   exercisesToday: { requests: 240, windowMs: 60 * 60_000, duration: "1 h" },
-  upload: { requests: 20, windowMs: 60 * 60_000, duration: "1 h" },
+  // Reserve recording slots separately in the same DB transaction as
+  // authorization. A transport replay still consumes this request budget.
+  upload: { requests: 60, windowMs: 60 * 60_000, duration: "1 h" },
+  uploadBody: { requests: 40, windowMs: 60 * 60_000, duration: "1 h" },
+  confirm: { requests: 60, windowMs: 60 * 60_000, duration: "1 h" },
   assessment: { requests: 30, windowMs: 60 * 60_000, duration: "1 h" },
   assessmentStatus: { requests: 3_000, windowMs: 60 * 60_000, duration: "1 h" },
   audio: { requests: 120, windowMs: 60 * 60_000, duration: "1 h" },
@@ -47,7 +52,7 @@ const POLICY_CONFIG: Record<
 };
 
 const distributedLimiters = new Map<RateLimitPolicy, Ratelimit>();
-const localWindows = new Map<string, LocalWindow>();
+const localWindows = new LocalWindows();
 let warnedAboutLocalFallback = false;
 
 export class RateLimitConfigurationError extends Error {
@@ -64,7 +69,7 @@ function hasUsableUpstashCredentials(): boolean {
   const combined = `${url} ${token}`;
   // 跳过 .env.example 复制来的占位值，避免把它们当成真实配置去请求
   if (/replace|your-instance|your-account|example|xxx/i.test(combined)) return false;
-  return /^https?:\/\//.test(url);
+  return isServiceEndpoint(url);
 }
 
 function getDistributedLimiter(policy: RateLimitPolicy): Ratelimit | null {
@@ -80,7 +85,8 @@ function getDistributedLimiter(policy: RateLimitPolicy): Ratelimit | null {
   const limiter = new Ratelimit({
     redis: new Redis({ url, token }),
     limiter: Ratelimit.slidingWindow(config.requests, config.duration),
-    analytics: true,
+    analytics: false,
+    timeout: 5000,
     prefix: `daily-speech:${policy}`,
   });
   distributedLimiters.set(policy, limiter);
@@ -89,26 +95,12 @@ function getDistributedLimiter(policy: RateLimitPolicy): Ratelimit | null {
 
 function checkLocalLimit(policy: RateLimitPolicy, identifier: string): RateLimitResult {
   if (!warnedAboutLocalFallback) {
-    console.warn("[rate-limit] Using development-only in-memory rate limiter");
+    console.warn("[rate-limit] Using single-process in-memory rate limiter");
     warnedAboutLocalFallback = true;
   }
 
   const config = POLICY_CONFIG[policy];
-  const key = `${policy}:${identifier}`;
-  const now = Date.now();
-  const current = localWindows.get(key);
-  const window = !current || current.reset <= now
-    ? { count: 0, reset: now + config.windowMs }
-    : current;
-  window.count += 1;
-  localWindows.set(key, window);
-
-  return {
-    success: window.count <= config.requests,
-    limit: config.requests,
-    remaining: Math.max(0, config.requests - window.count),
-    reset: window.reset,
-  };
+  return localWindows.consume(policy + ":" + identifier, config.requests, config.windowMs, Date.now());
 }
 
 /**
@@ -116,10 +108,7 @@ function checkLocalLimit(policy: RateLimitPolicy, identifier: string): RateLimit
  * 单实例自托管部署可显式设置 RATE_LIMIT_ALLOW_IN_MEMORY=1 启用进程内限流。
  */
 function isInMemoryLimiterAllowed(): boolean {
-  return (
-    process.env.NODE_ENV !== "production" ||
-    process.env.RATE_LIMIT_ALLOW_IN_MEMORY === "1"
-  );
+  return process.env.NODE_ENV !== "production" || process.env.RATE_LIMIT_ALLOW_IN_MEMORY === "1";
 }
 
 export async function checkRateLimit(
@@ -127,7 +116,19 @@ export async function checkRateLimit(
   identifier: string,
 ): Promise<RateLimitResult> {
   const limiter = getDistributedLimiter(policy);
-  if (limiter) return limiter.limit(identifier);
+  if (limiter) {
+    // Never include the account ID or the request IP in remote keys.
+    const secret = process.env.NEXTAUTH_SECRET;
+    if (!secret) throw new RateLimitConfigurationError();
+    const key = createHmac("sha256", secret)
+      .update(policy + ":" + identifier)
+      .digest("hex");
+    const result = await limiter.limit(key);
+    // The SDK's default response to a timeout has success=true.
+    if (result.reason === "timeout" || typeof result.success !== "boolean")
+      throw new Error("LIMIT_UNAVAILABLE");
+    return result;
+  }
   if (!isInMemoryLimiterAllowed()) {
     throw new RateLimitConfigurationError();
   }
@@ -135,8 +136,11 @@ export async function checkRateLimit(
 }
 
 export function getClientIp(request: NextRequest): string {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || request.headers.get("x-real-ip") || "unknown";
+  // Only opt in behind a proxy that overwrites forwarded client headers.
+  if (process.env.PRACTICE_TRUST_PROXY !== "1") return "unknown";
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim();
+  const ip = forwarded || request.headers.get("x-real-ip")?.trim();
+  return ip && isIP(ip) ? ip : "unknown";
 }
 
 export function getRateLimitHeaders(result: RateLimitResult): HeadersInit {

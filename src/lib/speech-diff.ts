@@ -1,4 +1,4 @@
-import { tokenize } from "@/lib/speech-score";
+import { alignSpeech } from "@/lib/alignment";
 
 export type DiffLanguage = "zh" | "en";
 
@@ -36,78 +36,12 @@ export interface SentenceDiff {
 
 const SENTENCE_ENDERS = new Set([".", "。", "．", "！", "!", "？", "?", "；", ";", "\n"]);
 
-function isReferenceTokenChar(character: string): boolean {
-  return /[\p{Script=Han}a-z0-9]/u.test(character);
-}
-
-function normalizeKey(text: string): string {
-  return text.normalize("NFKC").toLowerCase();
-}
-
-function tokenizeReferenceWithSpans(
-  text: string,
-  language: DiffLanguage,
-): Array<{ key: string; start: number; end: number }> {
-  if (language === "zh") {
-    const tokens: Array<{ key: string; start: number; end: number }> = [];
-    let offset = 0;
-    for (const character of Array.from(text)) {
-      const key = normalizeKey(character);
-      if (isReferenceTokenChar(key)) {
-        tokens.push({ key, start: offset, end: offset + character.length });
-      }
-      offset += character.length;
-    }
-    return tokens;
-  }
-
-  const tokens: Array<{ key: string; start: number; end: number }> = [];
-  for (const match of text.matchAll(/[a-z0-9']+/gi)) {
-    const start = match.index ?? 0;
-    tokens.push({
-      key: normalizeKey(match[0]),
-      start,
-      end: start + match[0].length,
-    });
-  }
-  return tokens;
-}
-
-/**
- * 贪心顺序对齐：按顺序为每个参考 token 寻找下一个相等的转写 token。
- * 用于界面差异高亮，与计分用的 LCS 保持语义一致（顺序保持、忽略大小写）。
- */
-function alignGreedy(referenceKeys: string[], transcriptKeys: string[]): boolean[] {
-  const matched = new Array<boolean>(referenceKeys.length).fill(false);
-  let cursor = 0;
-  for (let index = 0; index < referenceKeys.length; index += 1) {
-    for (let candidate = cursor; candidate < transcriptKeys.length; candidate += 1) {
-      if (transcriptKeys[candidate] === referenceKeys[index]) {
-        matched[index] = true;
-        cursor = candidate + 1;
-        break;
-      }
-    }
-  }
-  return matched;
-}
-
 export function diffReferenceTokens(
   reference: string,
   transcript: string,
   language: DiffLanguage,
 ): ReferenceToken[] {
-  const spans = tokenizeReferenceWithSpans(reference, language);
-  const matched = alignGreedy(
-    spans.map((token) => token.key),
-    tokenize(transcript, language),
-  );
-  return spans.map((token, index) => ({
-    text: reference.slice(token.start, token.end),
-    start: token.start,
-    end: token.end,
-    matched: matched[index],
-  }));
+  return alignSpeech(reference, transcript, language).tokens;
 }
 
 export function diffReferenceSegments(
@@ -141,8 +75,21 @@ export function splitSentences(content: string): SentenceSpan[] {
     if (cursor >= length) break;
 
     const start = cursor;
-    while (cursor < length && !SENTENCE_ENDERS.has(content[cursor])) cursor += 1;
-    if (cursor < length) cursor += 1; // 带上句末标点
+    while (cursor < length) {
+      const char = content[cursor];
+      // Keep decimal values, e.g. 1.25, in the same spoken unit.
+      if (
+        SENTENCE_ENDERS.has(char) &&
+        !(char === "." && /\d/.test(content[cursor - 1]) && /\d/.test(content[cursor + 1]))
+      )
+        break;
+      cursor++;
+    }
+    if (cursor < length) {
+      const marker = content[cursor++];
+      if (marker !== "\n")
+        while (cursor < length && /[。！？!?.．；;”’」』》）)\]"]/.test(content[cursor])) cursor++;
+    }
 
     const text = content.slice(start, cursor).trim();
     if (text) sentences.push({ text, start, end: cursor });

@@ -1,149 +1,119 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  PutObjectCommand,
-} from "@aws-sdk/client-s3";
-
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import type { Backend, Upload } from "@/db/schema";
 import { isR2Configured } from "@/lib/audio-storage-config";
 import { getR2BucketName, getR2Client } from "@/lib/r2";
+import { matchesContainer, MAX_AUDIO_BYTES, mediaType, ownedKey } from "@/lib/upload-validation";
 
-export { isR2Configured };
+const ROOT = path.resolve(process.cwd(), "data", "audio");
+export const digestOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-export interface StoredAudio {
-  bytes: Uint8Array;
-  size: number;
-  contentType: string;
+export function audioBackend(): Exclude<Backend, "legacy"> | null {
+  if (isR2Configured()) return "r2";
+  if (process.env.NODE_ENV === "production" && process.env.AUDIO_LOCAL_PERSISTENT !== "1") return null;
+  return "local";
 }
 
-const LOCAL_ROOT = path.join(process.cwd(), "data", "audio");
-
-let warnedAboutLocalStorage = false;
-
-function warnAboutLocalStorageOnce(): void {
-  if (warnedAboutLocalStorage) return;
-  warnedAboutLocalStorage = true;
-  console.warn(
-    "[audio-store] R2 not configured — storing recordings on the local filesystem. " +
-      "Only safe for single-instance deployments with a persistent disk (not serverless).",
-  );
-}
-
-function sanitizeKey(key: string): string {
-  return key.replace(/[^a-zA-Z0-9/._-]/g, "");
-}
-
-function localPathForKey(key: string): string {
-  return path.join(LOCAL_ROOT, ...sanitizeKey(key).split("/"));
-}
-
-async function ensureLocalRoot(): Promise<void> {
-  await fs.mkdir(LOCAL_ROOT, { recursive: true });
-}
-
-async function writeMetaFile(filePath: string, contentType: string): Promise<void> {
-  await fs.writeFile(
-    `${filePath}.meta.json`,
-    JSON.stringify({ contentType, storedAt: new Date().toISOString() }),
-    "utf8",
-  );
-}
-
-async function readMetaFile(filePath: string): Promise<string | null> {
-  try {
-    const raw = await fs.readFile(`${filePath}.meta.json`, "utf8");
-    const meta = JSON.parse(raw) as { contentType?: unknown };
-    return typeof meta.contentType === "string" ? meta.contentType : null;
-  } catch {
-    return null;
+type Stored = Pick<Upload, "objectKey" | "backend">;
+function resolveBackend({ objectKey, backend }: Stored) {
+  if (!ownedKey(objectKey)) throw new Error("INVALID_KEY");
+  const store = backend === "legacy" ? audioBackend() : backend;
+  if (
+    !store ||
+    (store === "r2" && !isR2Configured()) ||
+    (store === "local" &&
+      process.env.NODE_ENV === "production" &&
+      process.env.AUDIO_LOCAL_PERSISTENT !== "1")
+  ) {
+    throw new Error("STORAGE_OFFLINE");
   }
+  return store;
 }
 
-export async function saveAudioObject(
-  key: string,
-  bytes: Uint8Array,
-  contentType: string,
-): Promise<void> {
-  if (isR2Configured()) {
+async function localPath(key: string, create = false) {
+  const dest = path.resolve(ROOT, key);
+  if (!dest.startsWith(ROOT + path.sep)) throw new Error("INVALID_KEY");
+  if (create) await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+  const [base, parent] = await Promise.all([fs.realpath(ROOT), fs.realpath(path.dirname(dest))]);
+  if (!parent.startsWith(base + path.sep)) throw new Error("INVALID_KEY");
+  return dest;
+}
+
+export async function saveAudioObject(row: Upload, bytes: Uint8Array) {
+  if (resolveBackend(row) === "r2") {
     await getR2Client().send(
       new PutObjectCommand({
         Bucket: getR2BucketName(),
-        Key: key,
+        Key: row.objectKey,
         Body: Buffer.from(bytes),
-        ContentType: contentType,
+        ContentType: row.mediaType,
+        IfNoneMatch: "*",
       }),
+      { abortSignal: AbortSignal.timeout(30_000) },
     );
     return;
   }
-
-  await ensureLocalRoot();
-  warnAboutLocalStorageOnce();
-  const filePath = localPathForKey(key);
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, Buffer.from(bytes));
-  await writeMetaFile(filePath, contentType);
+  await fs.writeFile(await localPath(row.objectKey, true), bytes, { flag: "wx", mode: 0o600 });
 }
 
-export async function statAudioObject(key: string): Promise<{
-  size: number;
-  contentType: string;
-}> {
-  if (isR2Configured()) {
-    const head = await getR2Client().send(
-      new HeadObjectCommand({ Bucket: getR2BucketName(), Key: key }),
+function typeFor(key: string) {
+  return key.endsWith(".m4a") ? "audio/mp4" : key.endsWith(".ogg") ? "audio/ogg" : "audio/webm";
+}
+
+export async function loadAudioObject(
+  row: Stored & Partial<Pick<Upload, "mediaType" | "digest" | "declaredBytes">>,
+) {
+  let bytes: Uint8Array;
+  if (resolveBackend(row) === "r2") {
+    const obj = await getR2Client().send(
+      new GetObjectCommand({
+        Bucket: getR2BucketName(),
+        Key: row.objectKey,
+        Range: `bytes=0-${MAX_AUDIO_BYTES}`,
+      }),
+      { abortSignal: AbortSignal.timeout(25_000) },
     );
-    return {
-      size: head.ContentLength ?? 0,
-      contentType: head.ContentType ?? "audio/webm",
-    };
+    if (!obj.Body || !obj.ContentLength || obj.ContentLength > MAX_AUDIO_BYTES)
+      throw new Error("INVALID_AUDIO");
+    bytes = await obj.Body.transformToByteArray();
+  } else {
+    const dest = await localPath(row.objectKey);
+    const stat = await fs.lstat(dest);
+    if (!stat.isFile() || stat.size > MAX_AUDIO_BYTES) throw new Error("INVALID_AUDIO");
+    bytes = await fs.readFile(dest);
   }
-
-  const filePath = localPathForKey(key);
-  const stat = await fs.stat(filePath);
-  const contentType = (await readMetaFile(filePath)) ?? "audio/webm";
-  return { size: stat.size, contentType };
+  const contentType = mediaType(row.mediaType || typeFor(row.objectKey));
+  if (
+    !contentType ||
+    (row.declaredBytes && bytes.length !== row.declaredBytes) ||
+    (row.digest && digestOf(bytes) !== row.digest) ||
+    !matchesContainer(bytes, contentType)
+  ) {
+    throw new Error("INVALID_AUDIO");
+  }
+  return { bytes, contentType };
 }
 
-export async function loadAudioObject(key: string): Promise<StoredAudio> {
-  if (isR2Configured()) {
-    const object = await getR2Client().send(
-      new GetObjectCommand({ Bucket: getR2BucketName(), Key: key }),
-    );
-    if (!object.Body) throw new Error("AUDIO_NOT_FOUND");
-    const bytes = await object.Body.transformToByteArray();
-    return {
-      bytes,
-      size: bytes.byteLength,
-      contentType: object.ContentType ?? "audio/webm",
-    };
-  }
-
-  const filePath = localPathForKey(key);
-  const [buffer, contentType] = await Promise.all([
-    fs.readFile(filePath),
-    readMetaFile(filePath),
-  ]);
-  return {
-    bytes: new Uint8Array(buffer),
-    size: buffer.byteLength,
-    contentType: contentType ?? "audio/webm",
-  };
-}
-
-export async function deleteAudioObject(key: string): Promise<void> {
-  if (isR2Configured()) {
+export async function deleteAudioObject(row: Stored) {
+  if (resolveBackend(row) === "r2") {
     await getR2Client().send(
-      new DeleteObjectCommand({ Bucket: getR2BucketName(), Key: key }),
+      new DeleteObjectCommand({
+        Bucket: getR2BucketName(),
+        Key: row.objectKey,
+      }),
+      { abortSignal: AbortSignal.timeout(10_000) },
     );
     return;
   }
-
-  const filePath = localPathForKey(key);
-  await fs.rm(filePath, { force: true });
-  await fs.rm(`${filePath}.meta.json`, { force: true });
+  try {
+    const file = await localPath(row.objectKey);
+    await fs.rm(file, { force: true });
+    await fs.rm(`${file}.meta.json`, { force: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
 }

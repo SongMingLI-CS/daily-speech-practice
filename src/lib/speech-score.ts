@@ -1,3 +1,6 @@
+import { alignSpeech, tokenize } from "@/lib/alignment";
+export { tokenize };
+
 export interface BaselineSpeechScores {
   pronunciation: number;
   fluency: number;
@@ -8,56 +11,28 @@ function clampScore(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-export function tokenize(text: string, language: "zh" | "en"): string[] {
-  const normalized = text.normalize("NFKC").toLowerCase();
-  if (language === "zh") {
-    return Array.from(normalized).filter((character) => /[\p{Script=Han}a-z0-9]/u.test(character));
-  }
-  return normalized.match(/[a-z0-9']+/g) ?? [];
-}
-
-function longestCommonSubsequenceLength(left: string[], right: string[]): number {
-  const previous = new Uint16Array(right.length + 1);
-  const current = new Uint16Array(right.length + 1);
-
-  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
-    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
-      current[rightIndex] =
-        left[leftIndex - 1] === right[rightIndex - 1]
-          ? previous[rightIndex - 1] + 1
-          : Math.max(previous[rightIndex], current[rightIndex - 1]);
-    }
-    previous.set(current);
-    current.fill(0);
-  }
-
-  return previous[right.length];
-}
-
 export function calculateCompletenessScore(
   reference: string,
   transcript: string,
   language: "zh" | "en",
-): number {
-  const referenceTokens = tokenize(reference, language).slice(0, 4_000);
-  const transcriptTokens = tokenize(transcript, language).slice(0, 4_000);
-  if (referenceTokens.length === 0) return 0;
-  const matched = longestCommonSubsequenceLength(referenceTokens, transcriptTokens);
-  return clampScore((matched / referenceTokens.length) * 100);
+) {
+  return alignSpeech(reference, transcript, language).coverage;
 }
 
-export function calculatePronunciationConfidence(
+export function recognitionConfidence(
   logprobs: Array<{ logprob?: number }> | undefined,
-): number {
+): number | null {
   const usable = logprobs
     ?.map((item) => item.logprob)
-    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  if (!usable?.length) return 70;
-  const meanProbability =
-    usable.reduce((sum, logprob) => sum + Math.exp(logprob), 0) / usable.length;
+    .filter(
+      (value): value is number => typeof value === "number" && Number.isFinite(value) && value <= 0,
+    );
+  if (!usable?.length) return null;
+  const meanProbability = usable.reduce((sum, logprob) => sum + Math.exp(logprob), 0) / usable.length;
   return clampScore(meanProbability * 100);
 }
 
+/** Historical v1 calibration only. The current pipeline displays observed rate. */
 export function calculateFluencyScore(
   reference: string,
   durationMs: number,
@@ -72,10 +47,7 @@ export function calculateFluencyScore(
   return clampScore(100 - deviation * 45);
 }
 
+/** Only for compatibility with legacy score tests. Never mix generations. */
 export function calculateOverallScore(scores: BaselineSpeechScores): number {
-  return clampScore(
-    scores.pronunciation * 0.35 +
-      scores.fluency * 0.35 +
-      scores.completeness * 0.3,
-  );
+  return clampScore(scores.pronunciation * 0.35 + scores.fluency * 0.35 + scores.completeness * 0.3);
 }

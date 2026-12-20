@@ -16,6 +16,15 @@ function makeRow(overrides: Partial<UserProgress> = {}): UserProgress {
     id: 1,
     userId: "u1",
     exerciseId: 1,
+    activeUploadId: null,
+    effectiveUploadId: null,
+    revision: 0,
+    practiceDay: null,
+    submittedZone: null,
+    scoreVersion: "legacy",
+    feedbackSource: null,
+    recognitionConfidence: null,
+    speakingRate: null,
     status: "pending",
     audioUrl: null,
     audioKey: "audio/u1/1/x.webm",
@@ -41,23 +50,15 @@ describe("decideAssessmentStart", () => {
   });
 
   it("returns missing when the row has no audio key", () => {
-    expect(
-      decideAssessmentStart(makeRow({ audioKey: null }), undefined, NOW).kind,
-    ).toBe("missing");
+    expect(decideAssessmentStart(makeRow({ audioKey: null }), undefined, NOW).kind).toBe("missing");
   });
 
   it("returns stale_audio when the requested key differs from the stored key", () => {
-    expect(
-      decideAssessmentStart(makeRow(), "audio/u1/1/other.webm", NOW).kind,
-    ).toBe("stale_audio");
+    expect(decideAssessmentStart(makeRow(), "audio/u1/1/other.webm", NOW).kind).toBe("stale_audio");
   });
 
   it("returns completed (idempotent) for a completed row", () => {
-    const outcome = decideAssessmentStart(
-      makeRow({ status: "completed", score: 88 }),
-      undefined,
-      NOW,
-    );
+    const outcome = decideAssessmentStart(makeRow({ status: "completed", score: 88 }), undefined, NOW);
     expect(outcome.kind).toBe("completed");
     if (outcome.kind === "completed") {
       expect(outcome.payload.assessment?.overallScore).toBe(88);

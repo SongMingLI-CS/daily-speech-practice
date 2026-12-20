@@ -23,7 +23,7 @@ export async function getRateLimitResponse(
     if (error instanceof RateLimitConfigurationError) {
       console.error("[rate-limit] Production limiter is not configured");
     } else {
-      console.error("[rate-limit] Limiter request failed", error);
+      console.error("[rate-limit] Limiter request failed");
     }
     return apiError("SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后重试", 503);
   }

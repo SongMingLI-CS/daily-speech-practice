@@ -63,12 +63,8 @@ export async function GET(request: NextRequest) {
       completedExerciseIds,
     };
 
-    return apiSuccess(
-      data,
-      exercises.length > 0 ? "已加载今日挑战" : "今日挑战尚未生成",
-    );
-  } catch (error) {
-    console.error("[GET /api/exercises/today]", error);
+    return apiSuccess(data, exercises.length > 0 ? "已加载今日挑战" : "今日挑战尚未生成");
+  } catch {
     return apiError("EXERCISES_LOAD_FAILED", "获取今日练习失败，请稍后重试", 500);
   }
 }
