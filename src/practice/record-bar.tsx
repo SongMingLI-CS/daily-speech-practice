@@ -142,11 +142,11 @@ export function RecordBar({
     if (initialized.current || !draft) return;
     let valid = true;
     store
-      .audio(draft.id)
-      .then((blob) => {
+      .take(draft)
+      .then((saved) => {
         if (valid && !initialized.current) {
           initialized.current = true;
-          setTake({ clip: draft, blob });
+          setTake(saved);
         }
       })
       .catch(() => {

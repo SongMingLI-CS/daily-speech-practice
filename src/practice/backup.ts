@@ -1,7 +1,7 @@
 import { matchesContainer, mediaType } from "@/lib/audio-format";
 import { splitSentences } from "@/lib/speech-diff";
 import type { Clip } from "./storage";
-import { toBuffer } from "./bridge";
+import { adjustDuration, toBuffer } from "./audio-metadata";
 
 export type Row = { clip: Clip; audio: Blob };
 export const FILE_TYPE = "application/octet-stream";
@@ -177,7 +177,7 @@ export async function unpack(file: Blob, passphrase: string): Promise<Row[]> {
     const data = new Uint8Array(plain, pos, clip.bytes);
     check(matchesContainer(data, mediaType(clip.mediaType)!));
     pos += clip.bytes;
-    return { clip, audio: new Blob([data], { type: clip.mediaType }) };
+    return { clip: adjustDuration(clip, data), audio: new Blob([data], { type: clip.mediaType }) };
   });
   check(pos === plain.byteLength);
   return result;

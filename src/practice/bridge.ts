@@ -1,3 +1,4 @@
+import { toBuffer } from "./audio-metadata";
 import { uid } from "./storage";
 // Only the packaged, network-disabled Android activity exposes this bridge.
 export interface NativeAudio {
@@ -75,18 +76,6 @@ export async function readChunks(length: number, read: (offset: number) => strin
   return new Blob([bytes], { type });
 }
 
-// Older Android WebViews implement FileReader but not Blob.arrayBuffer.
-export async function toBuffer(blob: Blob): Promise<ArrayBuffer> {
-  return typeof blob.arrayBuffer === "function"
-    ? await blob.arrayBuffer()
-    : await new Promise<ArrayBuffer>((ok, no) => {
-        const reader = new FileReader();
-        reader.onload = () =>
-          reader.result instanceof ArrayBuffer ? ok(reader.result) : no(new Error("READ_FAILED"));
-        reader.onerror = () => no(reader.error);
-        reader.readAsArrayBuffer(blob);
-      });
-}
 export async function forEachAudioChunk(blob: Blob, send: (chunk: string) => void) {
   if (!blob.size || blob.size > 20971520) throw new Error("INVALID_RECORDING");
   const bytes = new Uint8Array(await toBuffer(blob));

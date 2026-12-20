@@ -272,7 +272,8 @@ function Detail({
   const [result, setResult] = useState<SpeechAssessment | null>(null);
   const [version, setVersion] = useState("");
   const [alsoPending, setAlsoPending] = useState(false);
-  const [blob, setBlob] = useState<Blob | null>(null);
+  const [take, setTake] = useState<{ clip: Clip; blob: Blob } | null>(null);
+  const blob = take?.blob;
   const [issue, setIssue] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [pending, setPending] = useState(false);
@@ -280,8 +281,11 @@ function Detail({
     let alive = true;
     const load = async () => {
       if (clip) {
-        const b = await store.audio(clip.id);
-        if (alive) setBlob(b);
+        const local = await store.take(clip);
+        if (alive) {
+          setTake(local);
+          if (local.clip.durationMs !== clip.durationMs) await changed();
+        }
       } else {
         const data = await assessment(remote.exerciseId);
         if (!data.effectiveResult) throw new Error("Missing result");
@@ -298,7 +302,7 @@ function Detail({
     return () => {
       alive = false;
     };
-  }, [clip, remote, store]);
+  }, [clip, remote, store, changed]);
   async function remove() {
     setPending(true);
     pauseAll();
@@ -348,7 +352,7 @@ function Detail({
       <small>
         {clip?.day ?? remote!.date}　{clip ? sizeText(clip.bytes) + " · 本机录音" : "云端有效成绩"}
       </small>
-      {blob && clip && <Player source={blob} duration={clip.durationMs} />}
+      {take && clip && <Player source={take.blob} duration={take.clip.durationMs} />}
       {result && (
         <>
           {result.audioAvailable === false ? (

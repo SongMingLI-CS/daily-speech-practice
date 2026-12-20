@@ -112,7 +112,7 @@ window.PracticeAndroid={
   sessionStorage.setItem('ctx',context);event('start',id);event('progress',id,{duration:3200,peak:4300})
  },
  pause(id,value){event(value?'paused':'resumed',id)},
- stop(id){sessionStorage.setItem('recording',id);event('ready',id,{bytes:sound.length,duration:7400})},
+ stop(id){sessionStorage.setItem('recording',id);event('ready',id,{bytes:sound.length,duration:180000})},
  cancel(id){window.cancelled=id},
  context(id){return sessionStorage.getItem('ctx')||''},
  read(id,offset){reads.push(offset);return window.short?'':btoa(sound.slice(offset,offset+49152))},
@@ -137,7 +137,7 @@ window.PracticeAndroid={
  setDark(value){document.documentElement.dataset.mockDark=String(value)},
  restore(){
   const id=sessionStorage.getItem('recording');
-  if(id)setTimeout(()=>window.dispatchEvent(new CustomEvent('restore-practice',{detail:{id,duration:7400,bytes:sound.length,savedAt:Date.now()-3200}})),60)
+  if(id)setTimeout(()=>window.dispatchEvent(new CustomEvent('restore-practice',{detail:{id,duration:86000,bytes:sound.length,savedAt:Date.now()-3200}})),60)
  }
 }
 """.replace("SAMPLE", base64.b64encode(audio).decode("ascii"))
@@ -176,6 +176,7 @@ with sync_playwright() as p:
         assert send("window.spoken.lang") == "zh-CN"
         print("PASS permission rejection, system settings and offline TTS error")
         record()
+        expect(page.locator(".player")).to_contain_text("00:07")
         snap("replay")
         assert send(
             "window.released===window.last && reads.length>1 && reads[1]===49152"
@@ -227,6 +228,10 @@ with sync_playwright() as p:
         expect(page.locator(".record-row")).to_have_count(2)
         page.reload()
         expect(page.locator(".record-row")).to_have_count(2)
+        expect(page.locator(".record-row").filter(has_text="00:07")).to_have_count(2)
+        print(
+            "PASS duration from M4A replaces stale 180s and 86s values on new take and recovery"
+        )
         print(
             "PASS failed read retains native recording, relaunch restores one draft next to completed clip"
         )

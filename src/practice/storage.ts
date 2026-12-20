@@ -1,3 +1,4 @@
+import { measuredClip } from "./audio-metadata";
 import { resolveTimeZone } from "@/lib/date";
 import type { Count, Language, Lesson } from "./library";
 export interface Preferences {
@@ -96,6 +97,8 @@ function open(scope: string) {
 
 export class StudioStore {
   constructor(readonly scope: string) {}
+  // Session-only corrections for old local clips. Opening a recording must not write to IndexedDB.
+  private readonly timing = new Map<string, Pick<Clip, "durationMs" | "deviceVersion">>();
   private async action<T>(
     stores: string[],
     write: boolean,
@@ -132,7 +135,18 @@ export class StudioStore {
   list() {
     return this.action<Clip[]>(["clips"], false, (tx, done) => {
       const query = tx.objectStore("clips").getAll();
-      query.onsuccess = () => done((query.result as Clip[]).sort((a, b) => b.savedAt - a.savedAt));
+      query.onsuccess = () => {
+        const list = (query.result as Clip[]).sort((a, b) => b.savedAt - a.savedAt);
+        if (!this.timing.size) return done(list);
+        done(
+          list.map((clip) => {
+            const entry = this.timing.get(clip.id);
+            return entry && entry.deviceVersion === clip.deviceVersion
+              ? { ...clip, durationMs: entry.durationMs }
+              : clip;
+          }),
+        );
+      };
     });
   }
   audio(id: string) {
@@ -144,8 +158,16 @@ export class StudioStore {
       };
     });
   }
+  async take(clip: Clip) {
+    const blob = await this.audio(clip.id);
+    const measured = await measuredClip(clip, blob);
+    if (measured !== clip)
+      this.timing.set(clip.id, { durationMs: measured.durationMs, deviceVersion: clip.deviceVersion });
+    return { clip: measured, blob };
+  }
   // History lists only metadata. Blob and metadata commit in the same transaction.
-  save(clip: Clip, audio?: Blob, replaceDraft?: Clip) {
+  async save(clip: Clip, audio?: Blob, replaceDraft?: Clip) {
+    if (audio) clip = await measuredClip(clip, audio);
     return this.action<Clip>(["clips", "audio"], true, (tx, done, conflict) => {
       const meta = tx.objectStore("clips"),
         data = tx.objectStore("audio");
