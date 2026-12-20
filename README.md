@@ -1,99 +1,83 @@
-# 每日口才打卡 · Daily Speech Practice
+# 每日口才打卡
 
-一个真实数据驱动的全栈口才训练应用：**AI 生成每日朗读素材 → 浏览器录音 → 云端语音转写 → AI 评分与反馈 → 打卡 / 连续天数 / 成就 / 趋势**。
+每天选一篇中文或英文材料，听示范、录下朗读、回听和复练。可以只在设备上使用。需要云端转写时，再单独配置带账号的网页服务。
 
-所有业务数据均持久化在 PostgreSQL，录音存放于对象存储（Cloudflare R2，或自托管时的本地磁盘），AI 能力真实调用外部 Provider。代码中不存在生产路径的 mock / 假数据。
+当前版本用于内测。Android 使用本机模式和测试签名，客户端手动迁移录音。网页版和安卓包的真实设备覆盖、正式签名升级、外部转写质量与生产恢复仍待验收。
 
-## 功能
+## 先选使用方式
 
-- 邮箱密码注册登录（`bcryptjs`）+ 可选 Google / GitHub OAuth
-- DeepSeek 生成中/英每日朗读素材（按日期入库，全员共享当日题库，带生成锁防并发重复生成）
-- 浏览器 `MediaRecorder` 录音 → 对象存储 → OpenAI 兼容语音转写 → DeepSeek 评分（发音/流利/完整 + 反馈）
-- 逐句差异对照（LCS 对齐，高亮遗漏）、单句重练、评分趋势图、月历打卡、连续天数与成就
-- 打卡记录回听 / 删除、个人设置（默认语言 / 每日篇数 / 时区）、账号改名 / 改密 / 注销
-
-## 技术栈
-
-| 层 | 选型 |
-| --- | --- |
-| 框架 | Next.js 16（App Router / Turbopack）+ React 19 |
-| 语言 | TypeScript（strict） |
-| 样式 | Tailwind CSS v4 |
-| 认证 | NextAuth.js v4（JWT strategy） |
-| 数据库 | PostgreSQL（`postgres` / postgres-js 驱动）+ Drizzle ORM |
-| 对象存储 | Cloudflare R2（S3 兼容）；未配置时回退本地磁盘 |
-| 限流 | Upstash Redis（滑动窗口）；开发环境回退进程内限流 |
-| AI | DeepSeek（生成/评分）、任意 OpenAI 兼容 STT（转写） |
-| 校验 | Zod |
-| 测试 | Vitest |
-
-## 架构
-
-```
-Browser (React 19 client components)
-   ↓  fetch /api/*
-Next.js Route Handlers (app/api/**)      ← 会话校验 + Zod 校验 + 限流
-   ↓
-src/lib/*  （业务逻辑：评分流水线、题目查询、存储、限流、时间）
-   ↓
-Drizzle ORM → PostgreSQL
-
-外部 Provider：DeepSeek · OpenAI 兼容 STT · Cloudflare R2 · Upstash Redis
-```
-
-服务端路由守卫位于 `src/proxy.ts`（Next.js 16 的 proxy 约定，即原 middleware）。
-
-## 快速开始
-
-```bash
-npm install
-cp .env.example .env.local     # 至少填 DATABASE_URL / NEXTAUTH_SECRET / NEXTAUTH_URL
-npm run db:migrate             # 应用 drizzle 迁移
-npm run dev                    # http://localhost:3000
-```
-
-要完整体验录音与评分，还需配置 `DEEPSEEK_API_KEY` 与 `TRANSCRIPTION_API_KEY`。
-
-## 环境变量
-
-| 变量 | 必填 | 说明 |
+| 入口 | 能做什么 | 数据保存在哪里 |
 | --- | --- | --- |
-| `DATABASE_URL` | ✅ | PostgreSQL 连接串 |
-| `NEXTAUTH_URL` | ✅ | 站点地址，如 `https://example.com` |
-| `NEXTAUTH_SECRET` | ✅ | `openssl rand -base64 32` 生成 |
-| `DEEPSEEK_API_KEY` | ✅（生成/评分） | 未配置时相关接口返回明确的 `AI_NOT_CONFIGURED`，不会伪造结果 |
-| `TRANSCRIPTION_API_KEY` | ✅（语音评分） | 未配置时回退 `OPENAI_API_KEY` |
-| `OPENAI_TRANSCRIPTION_BASE_URL` / `OPENAI_TRANSCRIPTION_MODEL` / `OPENAI_TRANSCRIPTION_EXTRAS` | — | 指向任意 OpenAI 兼容 STT 服务 |
-| `R2_ENDPOINT` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` | 生产推荐 | 未配置时录音写入本地 `data/audio`（仅适用于有持久磁盘的单实例） |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | 生产必填 | 分布式限流 |
-| `RATE_LIMIT_ALLOW_IN_MEMORY` | — | 单实例自托管设为 `1`，允许生产环境使用进程内限流 |
-| `CRON_SECRET` | — | 保护 `/api/cron/assessments`（Vercel Cron 自带 `x-vercel-cron` 头） |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GITHUB_ID` / `GITHUB_SECRET` | — | 可选 OAuth |
+| 单文件网页 `out/offline/index.html` | 双击试用，整篇或单句练习，录音、暂停、回听、打卡、加密备份 | 当前浏览器的 IndexedDB。浏览器对本地文件的存储和麦克风权限支持各有差异 |
+| 安装版网页 `out/pwa/` | HTTPS 或本机地址打开，可安装到主屏幕，资源就绪后支持断网重开 | 当前来源与浏览器档案。主屏幕应用的存储可能独立 |
+| 安卓应用 `android/` | Android 9 起，内嵌同一套界面，原生 AAC 录音、回听和系统文件选择器 | 应用私有空间。仅声明麦克风权限，无网络权限 |
+| 账号网页 `src/app/` | 登录后手动提交整篇、比对转写、查看云端记录、撤回和删除 | 本机副本按账号隔离。服务器用 PostgreSQL 和私有对象存储或持久磁盘 |
 
-> 占位值（`replace-me`、`your-account-id` 等）会被识别为「未配置」，不会被当作真实凭据。
+网页适配电脑和手机。iPhone 的使用路径是 Safari 或安装版网页，目前未交付原生 iOS 包。不同入口不会自动合并本机数据。对操作系统、录音和离线能力的支持需逐版本实测。
 
-## 脚本
+## 练习与迁移
 
-| 命令 | 作用 |
+1. 选择中文或 English，可设置每天 1、3、5 篇。内置中英材料共 36 篇。逐句模式可单独录制，完整打卡只计算确认保存的整篇。
+2. 首次点击录音才申请麦克风，最长 3 分钟。结束后可回听、变速、重录或下载原音。后台切换时会尝试结束并保留草稿，进程被系统强制终止前可能来不及保存。
+3. 「偏好设置 → 备份录音」可把访客本机录音、草稿及对应材料分包保存为 `.speechpack`。在另一设备用「恢复备份」校验后合并。重复 ID 跳过，文件不含账号、云端绑定、显示偏好或服务端成绩。口令无法找回。
+4. 切换浏览器、覆盖安装、清理站点数据或卸载前先备份，在目标设备回听确认后再处理旧副本。对方设备需支持原音编解码。普通音频下载文件没有备份口令保护。
+
+## 构建本机版
+
+在独立工作副本里使用 Node.js 22 或 24 和 npm，保留 `package-lock.json`。无需账号、数据库、外部模型和云端配置。
+
+```sh
+npm ci
+npm run build:offline
+npm test
+npm run lint
+npm run typecheck
+```
+
+`scripts/build-offline.mjs` 同时生成单文件、安卓内嵌资源和独立 PWA。只把 `out/pwa/` 的完整内容作为一个静态站点目录，保留所有相对路径。能在本机用 Python 预览。
+
+```sh
+python -m http.server 8090 --bind 127.0.0.1 --directory out/pwa
+```
+
+打开 `http://127.0.0.1:8090/`，在偏好设置确认「离线资源已就绪」。静态站点需正确返回 JavaScript、CSS、PNG 及 Web App Manifest 类型。请勿用 HTML 重写缺失的资源。更新需同批替换全部文件，旧窗口关闭后新版本才会接管。安装版网页缓存七个固定静态资源，不缓存账号接口或录音。
+
+### 安卓测试安装包
+
+本仓库提供 Windows PowerShell 7 构建脚本及 Android Gradle 工程。脚本依赖当前进程的 `JAVA_HOME`、`ANDROID_HOME`、SDK Platform 36、Build Tools 36.0.0 和上述前端依赖。脚本只构建，不会安装到设备。
+
+```powershell
+pwsh -NoProfile -File .\android\build-test.ps1 -SigningDirectory ..\local-test-signing
+```
+
+产物为 `android/build/DailySpeech-test.apk`。同包名覆盖升级需要同一签名，保留独立测试签名目录，仅供内测。正式发行需采用受控签名、递增版本号并演练升级。测试包切换到不同签名时先完成备份迁移，避免卸载丢失本机数据。
+
+## 账号网页
+
+使用 Next.js 16、React 19、TypeScript、NextAuth v4、Drizzle 与 PostgreSQL。在独立开发环境准备数据库、可信站点地址和独立会话密钥。下列命令中的迁移会写入所指定的数据库，先核对目标并备份。参见[运行与回退](docs/运行与回退.md)。
+
+```sh
+npm run db:migrate
+npm run dev
+```
+
+生产模式构建和本地启动分别执行 `npm run build`、`npm run start`。网页服务需支持 Node.js 子进程和 FFmpeg、持久录音存储、受保护的定时任务及匹配的请求体与执行时限。缺少有效转写配置时保留本机练习。可选模型均需单独开启。
+
+- 用户明确提交后才传送整篇录音。授权、请求体校验、提交确认和成绩发布分开，同一请求复用回执。
+- 文字覆盖率来自转写与原文的顺序匹配。识别置信度可缺失，旧版综合分独立展示。该结果无法测出真实发音准确度、语调或表达能力。
+- 失败或重试不会清空上次有效成绩。删除先撤销业务访问，异步清理文件并追踪重试。已经送达第三方的内容受其处理和保留政策约束。
+
+## 工程入口
+
+| 目录 | 责任 |
 | --- | --- |
-| `npm run dev` | 开发服务器 |
-| `npm run build` / `npm start` | 生产构建 / 启动 |
-| `npm run lint` | ESLint |
-| `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest 单元测试 |
-| `npm run db:generate` / `db:migrate` / `db:push` / `db:studio` | Drizzle 迁移与可视化 |
+| `src/practice/`、`src/components/`、`src/hooks/` | 练习、日历、回听、权限、草稿、备份、跨窗口冲突与网页客户端 |
+| `standalone/`、`scripts/` | 独立入口、资源打包、离线缓存与更新 |
+| `android/app/src/main/` | 受限 WebView、本机音频桥、文件选择器、生命周期 |
+| `src/app/api/`、`src/auth.ts`、`src/proxy.ts` | 会话、同源校验、材料、提交、查询、设置、后台任务 |
+| `src/db/`、`drizzle/`、`src/lib/` | 数据结构和迁移、任务租约、比对、存储补偿、费用与限流 |
+| `tests/` | 合成身份、隔离数据库、对象替身、浏览器、基线和恢复演练 |
 
-## 数据模型
+账号服务的可重复验证入口为 `npm run test:isolated`，只在满足隔离路径、空数据库与工具条件的独立构建副本运行。它会创建并在结束后关闭本次专用的本地测试集群。
 
-`users` · `user_credentials` · `oauth_accounts` · `user_settings` · `exercises` · `exercise_generation_locks` · `user_progress`（见 `src/db/schema.ts` 与 `drizzle/`）。
-
-## 部署
-
-- **Vercel**：配置全部生产环境变量（数据库 / 认证 / R2 / Upstash / DeepSeek / STT），`vercel.json` 已注册每 5 分钟清扫超时评分任务的 Cron。
-- **自托管**：单实例可直接使用本地磁盘存储 + `RATE_LIMIT_ALLOW_IN_MEMORY=1`；多实例必须配置 R2 与 Upstash。
-
-## 质量
-
-CI（`.github/workflows/ci.yml`）在 push / PR 时依次执行 lint、typecheck、单元测试与生产构建。
-
-详细审计结论见 [`PROJECT_AUDIT.md`](./PROJECT_AUDIT.md)。
+详见[隔离验证指南](docs/隔离验证.md)和[运行与回退](docs/运行与回退.md)。历史 `PROJECT_AUDIT.md` 反映旧实现，当前状态应以代码、迁移及匹配版本的实测记录为准。
