@@ -1,0 +1,8 @@
+**/build/
+.gradle/
+.idea/
+local.properties
+*.keystore
+*.jks
+*.apk
+*.idsig

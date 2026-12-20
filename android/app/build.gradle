@@ -1,0 +1,23 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'cn.dailyvoice.practice'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'cn.dailyvoice.practice'
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+    }
+    sourceSets.main.assets.srcDirs = ["$buildDir/bundled-assets"]
+}
+tasks.register('bundlePractice', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'node','scripts/build-offline.mjs'
+}
+tasks.register('practiceAssets', Sync) {
+    dependsOn 'bundlePractice'
+    from('../../out/offline') { include 'android.html', 'studio.css','studio.js' }
+    into "$buildDir/bundled-assets"
+}
+preBuild.dependsOn 'practiceAssets'
