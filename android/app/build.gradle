@@ -1,0 +1,12 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'cn.daily.speech'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'cn.daily.speech'
+        minSdk 26
+        targetSdk 35
+        versionCode 5
+        versionName '0.3.1'
+    }
+}
